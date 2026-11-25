@@ -453,6 +453,9 @@ func consume{{.Name}}Slice(b []byte, p pointer, wtyp protowire.Type, f *coderFie
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.grow{{.GoType.PointerMethod}}Slice(countRun(b[n:], f.num, wtyp))
+	}
 {{- if or (eq .Name "Bytes") (eq .Name "String")}}
 	if opts.AliasStringsAndBytes() {
 		*sp = append(*sp, {{template "Alias" .}})
@@ -500,6 +503,9 @@ func consume{{.Name}}SliceValidateUTF8(b []byte, p pointer, wtyp protowire.Type,
 		return out, errInvalidUTF8{}
 	}
 	sp := p.{{.GoType.PointerMethod}}Slice()
+	if s := *sp; len(s) == cap(s) {
+		p.grow{{.GoType.PointerMethod}}Slice(countRun(b[n:], f.num, wtyp))
+	}
 	if opts.AliasStringsAndBytes() {
 		*sp = append(*sp, {{template "Alias" .}})
 	} else {

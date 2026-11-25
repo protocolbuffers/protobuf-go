@@ -340,3 +340,29 @@ func skipExtension(b []byte, xi *extensionFieldInfo, num protowire.Number, wtyp 
 		return out, ValidationUnknown
 	}
 }
+
+// countRun returns the number of elements in a run of a repeated field: the
+// element just decoded, followed in b by each field with the same number num
+// and wire type wtyp. Encoders write all elements of a repeated field as one
+// such run, so unmarshal uses the count to allocate the slice of a repeated
+// field once instead of growing it as it appends each element.
+//
+// It is not used for groups: skipping a group means parsing it, which would make
+// nested repeated groups quadratic to decode.
+func countRun(b []byte, num protowire.Number, wtyp protowire.Type) int {
+	tag := protowire.EncodeTag(num, wtyp)
+	n := 1
+	for {
+		v, m := protowire.ConsumeVarint(b)
+		if m < 0 || v != tag {
+			return n
+		}
+		b = b[m:]
+		m = protowire.ConsumeFieldValue(num, wtyp, b)
+		if m < 0 {
+			return n
+		}
+		b = b[m:]
+		n++
+	}
+}
