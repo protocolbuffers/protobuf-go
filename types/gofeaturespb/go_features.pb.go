@@ -19,6 +19,8 @@ import (
 	unsafe "unsafe"
 )
 
+// Possible Go Protobuf generated API levels.
+// See https://protobuf.dev/editions/features/#go-api_level
 type GoFeatures_APILevel int32
 
 const (
@@ -26,9 +28,14 @@ const (
 	// but needs to be a separate value to distinguish between
 	// an explicitly set api level or a missing api level.
 	GoFeatures_API_LEVEL_UNSPECIFIED GoFeatures_APILevel = 0
-	GoFeatures_API_OPEN              GoFeatures_APILevel = 1
-	GoFeatures_API_HYBRID            GoFeatures_APILevel = 2
-	GoFeatures_API_OPAQUE            GoFeatures_APILevel = 3
+	// Generates the Open Struct API, exposing struct fields for direct access.
+	GoFeatures_API_OPEN GoFeatures_APILevel = 1
+	// Generates the Hybrid API, providing Opaque API accessor methods while
+	// still exporting struct fields to assist with migration.
+	GoFeatures_API_HYBRID GoFeatures_APILevel = 2
+	// Generates the Opaque API, hiding struct fields behind accessor methods
+	// for getting, setting, and clearing fields.
+	GoFeatures_API_OPAQUE GoFeatures_APILevel = 3
 )
 
 // Enum value maps for GoFeatures_APILevel.
@@ -84,13 +91,21 @@ func (GoFeatures_APILevel) EnumDescriptor() ([]byte, []int) {
 	return file_google_protobuf_go_features_proto_rawDescGZIP(), []int{0, 0}
 }
 
+// Possible prefix-stripping modes for generated Go enum value constants.
+// See https://protobuf.dev/editions/features/#go-strip_enum_prefix
 type GoFeatures_StripEnumPrefix int32
 
 const (
-	GoFeatures_STRIP_ENUM_PREFIX_UNSPECIFIED   GoFeatures_StripEnumPrefix = 0
-	GoFeatures_STRIP_ENUM_PREFIX_KEEP          GoFeatures_StripEnumPrefix = 1
+	// Unknown or unspecified prefix-stripping mode; do not use explicitly.
+	GoFeatures_STRIP_ENUM_PREFIX_UNSPECIFIED GoFeatures_StripEnumPrefix = 0
+	// Keeps the proto enum value name as-is, even if prefixed with the enum
+	// type name.
+	GoFeatures_STRIP_ENUM_PREFIX_KEEP GoFeatures_StripEnumPrefix = 1
+	// Generates both the full name and the prefix-stripped name as Go constants
+	// to assist with migration.
 	GoFeatures_STRIP_ENUM_PREFIX_GENERATE_BOTH GoFeatures_StripEnumPrefix = 2
-	GoFeatures_STRIP_ENUM_PREFIX_STRIP         GoFeatures_StripEnumPrefix = 3
+	// Strips the enum type name prefix from generated Go enum value constants.
+	GoFeatures_STRIP_ENUM_PREFIX_STRIP GoFeatures_StripEnumPrefix = 3
 )
 
 // Enum value maps for GoFeatures_StripEnumPrefix.
@@ -146,13 +161,20 @@ func (GoFeatures_StripEnumPrefix) EnumDescriptor() ([]byte, []int) {
 	return file_google_protobuf_go_features_proto_rawDescGZIP(), []int{0, 1}
 }
 
+// Go-specific features that configure Go code generation in Protobuf Editions.
+// See https://protobuf.dev/editions/features/#lang-specific
 type GoFeatures struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Whether or not to generate the deprecated UnmarshalJSON method for enums.
 	// Can only be true for proto using the Open Struct api.
 	LegacyUnmarshalJsonEnum *bool `protobuf:"varint,1,opt,name=legacy_unmarshal_json_enum,json=legacyUnmarshalJsonEnum" json:"legacy_unmarshal_json_enum,omitempty"`
-	// One of OPEN, HYBRID or OPAQUE.
-	ApiLevel        *GoFeatures_APILevel        `protobuf:"varint,2,opt,name=api_level,json=apiLevel,enum=pb.GoFeatures_APILevel" json:"api_level,omitempty"`
+	// Selects which Go Protobuf API level (`API_OPEN`, `API_HYBRID`, or
+	// `API_OPAQUE`) to generate for messages.
+	// See https://protobuf.dev/editions/features/#go-api_level
+	ApiLevel *GoFeatures_APILevel `protobuf:"varint,2,opt,name=api_level,json=apiLevel,enum=pb.GoFeatures_APILevel" json:"api_level,omitempty"`
+	// Controls whether the Go code generator strips a redundant enum type name
+	// prefix from generated Go enum value constants.
+	// See https://protobuf.dev/editions/features/#go-strip_enum_prefix
 	StripEnumPrefix *GoFeatures_StripEnumPrefix `protobuf:"varint,3,opt,name=strip_enum_prefix,json=stripEnumPrefix,enum=pb.GoFeatures_StripEnumPrefix" json:"strip_enum_prefix,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
@@ -222,6 +244,9 @@ var file_google_protobuf_go_features_proto_extTypes = []protoimpl.ExtensionInfo{
 
 // Extension fields to descriptorpb.FeatureSet.
 var (
+	// Go-specific Protobuf Editions features.
+	// See https://protobuf.dev/editions/features/#lang-specific
+	//
 	// optional pb.GoFeatures go = 1002;
 	E_Go = &file_google_protobuf_go_features_proto_extTypes[0]
 )
