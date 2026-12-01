@@ -7,6 +7,8 @@ package impl
 import (
 	"fmt"
 	"reflect"
+	"sync/atomic"
+	"unsafe"
 
 	"google.golang.org/protobuf/internal/detrand"
 	"google.golang.org/protobuf/internal/pragma"
@@ -428,6 +430,14 @@ func (m *messageIfaceWrapper) protoUnwrap() any {
 // checkField verifies that the provided field descriptor is valid.
 // Exactly one of the returned values is populated.
 func (mi *MessageInfo) checkField(fd protoreflect.FieldDescriptor) (*fieldInfo, protoreflect.ExtensionTypeDescriptor) {
+	extDesc, _ := fd.(*extensionTypeDescriptor)
+	var cachedMI unsafe.Pointer
+	if extDesc != nil && extDesc.xi != nil {
+		cachedMI = atomic.LoadPointer(&extDesc.xi.extendedMI)
+		if cachedMI == unsafe.Pointer(mi) {
+			return nil, extDesc
+		}
+	}
 	var fi *fieldInfo
 	if n := fd.Number(); 0 < n && int(n) < len(mi.denseFields) {
 		fi = mi.denseFields[n]
@@ -455,6 +465,9 @@ func (mi *MessageInfo) checkField(fd protoreflect.FieldDescriptor) (*fieldInfo, 
 		xtd, ok := fd.(protoreflect.ExtensionTypeDescriptor)
 		if !ok {
 			panic(fmt.Sprintf("extension %v does not implement protoreflect.ExtensionTypeDescriptor", fd.FullName()))
+		}
+		if extDesc != nil && extDesc.xi != nil && cachedMI == nil {
+			atomic.CompareAndSwapPointer(&extDesc.xi.extendedMI, nil, unsafe.Pointer(mi))
 		}
 		return nil, xtd
 	}

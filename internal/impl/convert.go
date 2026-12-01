@@ -417,11 +417,22 @@ func (c *enumConverter) Zero() protoreflect.Value {
 }
 
 type messageConverter struct {
-	goType reflect.Type
+	goType    reflect.Type
+	mi        *MessageInfo       // non-nil for generated pointer messages
+	zero      protoreflect.Value // cached mi.nilMessage when mi != nil
+	zeroIface any                // cached typed-nil goType when mi != nil
 }
 
 func newMessageConverter(goType reflect.Type) Converter {
-	return &messageConverter{goType}
+	c := &messageConverter{goType: goType}
+	if goType != nil && goType.Kind() == reflect.Ptr {
+		if mi := getMessageInfo(goType); mi != nil && mi.GoReflectType == goType {
+			c.mi = mi
+			c.zero = protoreflect.ValueOfMessage(mi.nilMessage.Init(mi))
+			c.zeroIface = reflect.Zero(goType).Interface()
+		}
+	}
+	return c
 }
 
 func (c *messageConverter) PBValueOf(v reflect.Value) protoreflect.Value {
@@ -490,7 +501,26 @@ func (c *messageConverter) New() protoreflect.Value {
 	return c.PBValueOf(reflect.New(c.goType.Elem()))
 }
 
+func (c *messageConverter) interfaceOf(v protoreflect.Value) any {
+	if c.mi != nil {
+		m := v.Message()
+		if mrw, ok := m.(*messageReflectWrapper); ok && mrw != nil && mrw.messageInfo() == c.mi {
+			if mrw.pointer().IsNil() {
+				return c.zeroIface
+			}
+			return mrw.pointer().AsIfaceOf(c.mi.GoReflectType.Elem())
+		}
+		if ms, ok := m.(*messageState); ok && ms != nil && ms.LoadMessageInfo() == c.mi {
+			return ms.pointer().AsIfaceOf(c.mi.GoReflectType.Elem())
+		}
+	}
+	return c.GoValueOf(v).Interface()
+}
+
 func (c *messageConverter) Zero() protoreflect.Value {
+	if c.mi != nil {
+		return c.zero
+	}
 	return c.PBValueOf(reflect.Zero(c.goType))
 }
 
