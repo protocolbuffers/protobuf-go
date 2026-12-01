@@ -339,6 +339,11 @@ func (d decoder) skipJSONValue() error {
 // unmarshalAnyValue unmarshals the given custom-type message from the JSON
 // object's "value" field.
 func (d decoder) unmarshalAnyValue(unmarshal unmarshalFunc, m protoreflect.Message) error {
+	d.opts.RecursionLimit--
+	if d.opts.RecursionLimit < 0 {
+		return errors.New("exceeded max recursion depth")
+	}
+
 	// Skip ObjectOpen, and start reading the fields.
 	d.Read()
 
