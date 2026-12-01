@@ -7,6 +7,7 @@ package protodesc
 import (
 	"testing"
 
+	"google.golang.org/protobuf/internal/filedesc"
 	"google.golang.org/protobuf/internal/genid"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -138,5 +139,57 @@ func TestEdition2026(t *testing.T) {
 	gotProto := ToFileDescriptorProto(file)
 	if gotProto.GetEdition() != descriptorpb.Edition_EDITION_2026 {
 		t.Errorf("got edition %v, want %v", gotProto.GetEdition(), descriptorpb.Edition_EDITION_2026)
+	}
+}
+
+func TestUnsupportedEdition(t *testing.T) {
+	tests := []struct {
+		name    string
+		path    string
+		edition descriptorpb.Edition
+	}{
+		{
+			name:    "testdata_unknown_edition",
+			path:    "cmd/protoc-gen-go/testdata/test.proto",
+			edition: descriptorpb.Edition_EDITION_UNKNOWN,
+		},
+		{
+			name:    "testdata_unrecognized_edition",
+			path:    "cmd/protoc-gen-go/testdata/test.proto",
+			edition: descriptorpb.Edition_EDITION_99999_TEST_ONLY,
+		},
+		{
+			name:    "regular_unknown_edition",
+			path:    "test.proto",
+			edition: descriptorpb.Edition_EDITION_UNKNOWN,
+		},
+		{
+			name:    "regular_unrecognized_edition",
+			path:    "test.proto",
+			edition: descriptorpb.Edition_EDITION_99999_TEST_ONLY,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fd := &descriptorpb.FileDescriptorProto{
+				Name:    proto.String(tc.path),
+				Syntax:  proto.String("editions"),
+				Edition: tc.edition.Enum(),
+			}
+			if _, err := NewFile(fd, nil); err == nil {
+				t.Errorf("NewFile(%q, edition=%v) = nil error, want non-nil error", tc.path, tc.edition)
+			}
+		})
+	}
+}
+
+func TestGetFeatureSetForUnsupportedEdition(t *testing.T) {
+	for _, ed := range []filedesc.Edition{
+		filedesc.EditionUnknown,
+		filedesc.Edition(99999),
+	} {
+		if _, err := getFeatureSetFor(ed); err == nil {
+			t.Errorf("getFeatureSetFor(%v) = nil error, want non-nil error", ed)
+		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"google.golang.org/protobuf/internal/editiondefaults"
+	"google.golang.org/protobuf/internal/errors"
 	"google.golang.org/protobuf/internal/filedesc"
 	"google.golang.org/protobuf/internal/genid"
 	"google.golang.org/protobuf/proto"
@@ -34,42 +35,44 @@ func fromEditionProto(epb descriptorpb.Edition) filedesc.Edition {
 	return filedesc.Edition(epb)
 }
 
-func toEditionProto(ed filedesc.Edition) descriptorpb.Edition {
+func toEditionProto(ed filedesc.Edition) (descriptorpb.Edition, error) {
 	switch ed {
 	case filedesc.EditionUnknown:
-		return descriptorpb.Edition_EDITION_UNKNOWN
+		return descriptorpb.Edition_EDITION_UNKNOWN, nil
 	case filedesc.EditionProto2:
-		return descriptorpb.Edition_EDITION_PROTO2
+		return descriptorpb.Edition_EDITION_PROTO2, nil
 	case filedesc.EditionProto3:
-		return descriptorpb.Edition_EDITION_PROTO3
+		return descriptorpb.Edition_EDITION_PROTO3, nil
 	case filedesc.Edition2023:
-		return descriptorpb.Edition_EDITION_2023
+		return descriptorpb.Edition_EDITION_2023, nil
 	case filedesc.Edition2024:
-		return descriptorpb.Edition_EDITION_2024
+		return descriptorpb.Edition_EDITION_2024, nil
 	case filedesc.Edition2026:
-		return descriptorpb.Edition_EDITION_2026
+		return descriptorpb.Edition_EDITION_2026, nil
 	case filedesc.EditionUnstable:
-		return descriptorpb.Edition_EDITION_UNSTABLE
+		return descriptorpb.Edition_EDITION_UNSTABLE, nil
 	default:
-		panic(fmt.Sprintf("unknown value for edition: %v", ed))
+		return descriptorpb.Edition_EDITION_UNKNOWN, errors.New("unknown value for edition: %v", ed)
 	}
 }
 
-func getFeatureSetFor(ed filedesc.Edition) *descriptorpb.FeatureSet {
+func getFeatureSetFor(ed filedesc.Edition) (*descriptorpb.FeatureSet, error) {
 	defaultsCacheMu.Lock()
 	defer defaultsCacheMu.Unlock()
 	if def, ok := defaultsCache[ed]; ok {
-		return def
+		return def, nil
 	}
-	edpb := toEditionProto(ed)
+	edpb, err := toEditionProto(ed)
+	if err != nil {
+		return nil, err
+	}
 	if (defaults.GetMinimumEdition() > edpb || defaults.GetMaximumEdition() < edpb) && edpb != descriptorpb.Edition_EDITION_UNSTABLE {
-		// This should never happen protodesc.(FileOptions).New would fail when
-		// initializing the file descriptor.
+		// This should never happen as protodesc.(FileOptions).New validates the
+		// edition before initializing the file descriptor.
 		// This most likely means the embedded defaults were not updated.
-		fmt.Fprintf(os.Stderr, "internal error: unsupported edition %v (did you forget to update the embedded defaults (i.e. the bootstrap descriptor proto)?)\n", edpb)
-		os.Exit(1)
+		return nil, errors.New("unsupported edition %v", edpb)
 	}
-	fsed := defaults.GetDefaults()[0]
+	var fsed *descriptorpb.FeatureSetDefaults_FeatureSetEditionDefault
 	// Using a linear search for now.
 	// Editions are guaranteed to be sorted and thus we could use a binary search.
 	// Given that there are only a handful of editions (with one more per year)
@@ -81,10 +84,13 @@ func getFeatureSetFor(ed filedesc.Edition) *descriptorpb.FeatureSet {
 			break
 		}
 	}
+	if fsed == nil {
+		return nil, errors.New("unsupported edition %v", edpb)
+	}
 	fs := proto.Clone(fsed.GetFixedFeatures()).(*descriptorpb.FeatureSet)
 	proto.Merge(fs, fsed.GetOverridableFeatures())
 	defaultsCache[ed] = fs
-	return fs
+	return fs, nil
 }
 
 // mergeEditionFeatures merges the parent and child feature sets. This function
@@ -176,10 +182,14 @@ func mergeEditionFeatures(parentDesc protoreflect.Descriptor, child *descriptorp
 // on fs. If fs is nil it is assumed to be an empty featureset and all fields
 // will be initialized with the appropriate default. fd.L1.Edition must be set
 // before calling this function.
-func initFileDescFromFeatureSet(fd *filedesc.File, fs *descriptorpb.FeatureSet) {
-	dfs := getFeatureSetFor(fd.L1.Edition)
+func initFileDescFromFeatureSet(fd *filedesc.File, fs *descriptorpb.FeatureSet) error {
+	dfs, err := getFeatureSetFor(fd.L1.Edition)
+	if err != nil {
+		return err
+	}
 	// initialize the featureset with the defaults
 	fd.L1.EditionFeatures = mergeEditionFeatures(fd, dfs)
 	// overwrite any options explicitly specified
 	fd.L1.EditionFeatures = mergeEditionFeatures(fd, fs)
+	return nil
 }
