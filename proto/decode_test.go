@@ -12,13 +12,16 @@ import (
 	"testing"
 
 	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/internal/protobuild"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/testing/protopack"
+	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	testpb "google.golang.org/protobuf/internal/testprotos/test"
 	test3pb "google.golang.org/protobuf/internal/testprotos/test3"
+	testeditionspb "google.golang.org/protobuf/internal/testprotos/testeditions"
 )
 
 func TestDecode(t *testing.T) {
@@ -155,6 +158,80 @@ func TestDecodeOneofIncompatibleWireType(t *testing.T) {
 	// The data should be in unknown fields.
 	if len(m.ProtoReflect().GetUnknown()) == 0 {
 		t.Error("Expected unknown fields, got none")
+	}
+}
+
+func TestDecodeMapKeyIncompatibleWireType(t *testing.T) {
+	// Each map entry has a valid key followed by a second key field with an
+	// incompatible wire type, which must be skipped without discarding the
+	// valid key. Dynamic messages exercise the reflection-based unmarshaler.
+	tests := []struct {
+		desc string
+		want protobuild.Message
+		wire []byte
+	}{
+		{
+			desc: "int32 key then bytes",
+			want: protobuild.Message{
+				"map_int32_int32": map[int32]int32{1056: 1156},
+			},
+			wire: protopack.Message{
+				protopack.Tag{Number: 56, Type: protopack.BytesType}, protopack.LengthPrefix(protopack.Message{
+					protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(1056),
+					protopack.Tag{Number: 1, Type: protopack.BytesType}, protopack.Bytes(nil),
+					protopack.Tag{Number: 2, Type: protopack.VarintType}, protopack.Varint(1156),
+				}),
+			}.Marshal(),
+		},
+		{
+			desc: "string key then varint",
+			want: protobuild.Message{
+				"map_string_string": map[string]string{"69.1.key": "69.1.val"},
+			},
+			wire: protopack.Message{
+				protopack.Tag{Number: 69, Type: protopack.BytesType}, protopack.LengthPrefix(protopack.Message{
+					protopack.Tag{Number: 1, Type: protopack.BytesType}, protopack.String("69.1.key"),
+					protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(0),
+					protopack.Tag{Number: 2, Type: protopack.BytesType}, protopack.String("69.1.val"),
+				}),
+			}.Marshal(),
+		},
+		{
+			desc: "string key then group",
+			want: protobuild.Message{
+				"map_string_nested_message": map[string]protobuild.Message{
+					"71.1.key": {"a": 1171},
+				},
+			},
+			wire: protopack.Message{
+				protopack.Tag{Number: 71, Type: protopack.BytesType}, protopack.LengthPrefix(protopack.Message{
+					protopack.Tag{Number: 1, Type: protopack.BytesType}, protopack.String("71.1.key"),
+					protopack.Tag{Number: 1, Type: protopack.StartGroupType},
+					protopack.Tag{Number: 1, Type: protopack.EndGroupType},
+					protopack.Tag{Number: 2, Type: protopack.BytesType}, protopack.LengthPrefix(protopack.Message{
+						protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(1171),
+					}),
+				}),
+			}.Marshal(),
+		},
+	}
+	for _, test := range tests {
+		for _, want := range makeMessages(test.want, &testpb.TestAllTypes{}, &test3pb.TestAllTypes{}, &testeditionspb.TestAllTypes{}) {
+			t.Run(fmt.Sprintf("%s (%T)", test.desc, want), func(t *testing.T) {
+				for _, got := range []proto.Message{
+					want.ProtoReflect().New().Interface(),
+					dynamicpb.NewMessage(want.ProtoReflect().Descriptor()),
+				} {
+					if err := proto.Unmarshal(test.wire, got); err != nil {
+						t.Errorf("Unmarshal into %T error: %v", got, err)
+						continue
+					}
+					if !proto.Equal(got, want) {
+						t.Errorf("Unmarshal into %T returned unexpected result; got:\n%v\nwant:\n%v", got, prototext.Format(got), prototext.Format(want))
+					}
+				}
+			})
+		}
 	}
 }
 
