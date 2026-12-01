@@ -8,8 +8,15 @@ import (
 	"fmt"
 	"testing"
 
+	"google.golang.org/protobuf/internal/flags"
 	"google.golang.org/protobuf/internal/impl"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	piface "google.golang.org/protobuf/runtime/protoiface"
+	"google.golang.org/protobuf/testing/protopack"
+	"google.golang.org/protobuf/types/dynamicpb"
+
+	"google.golang.org/protobuf/internal/testprotos/messageset/messagesetpb"
+	"google.golang.org/protobuf/internal/testprotos/messageset/msetextpb"
 )
 
 // TestValidate tests the internal message validator.
@@ -56,5 +63,30 @@ func TestValidateInvalid(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestValidateMessageSetExtensionWithoutMessageInfo(t *testing.T) {
+	if !flags.ProtoLegacy {
+		t.Skip("MessageSet support disabled; not built with the protolegacy tag")
+	}
+
+	resolver := new(protoregistry.Types)
+	if err := resolver.RegisterExtension(dynamicpb.NewExtensionType(msetextpb.E_Ext1_MessageSetExt1.TypeDescriptor().Descriptor())); err != nil {
+		t.Fatal(err)
+	}
+
+	wire := protopack.Message{
+		protopack.Tag{Number: 1, Type: protopack.StartGroupType},
+		protopack.Tag{Number: 2, Type: protopack.VarintType}, protopack.Varint(1000),
+		protopack.Tag{Number: 3, Type: protopack.BytesType}, protopack.LengthPrefix(protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(10),
+		}),
+		protopack.Tag{Number: 1, Type: protopack.EndGroupType},
+	}.Marshal()
+
+	mt := (*messagesetpb.MessageSet)(nil).ProtoReflect().Type()
+	if _, got := impl.Validate(mt, piface.UnmarshalInput{Buf: wire, Resolver: resolver}); got != impl.ValidationUnknown {
+		t.Errorf("Validate(%x) = %v, want %v", wire, got, impl.ValidationUnknown)
 	}
 }
