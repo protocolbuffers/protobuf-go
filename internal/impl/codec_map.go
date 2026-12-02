@@ -5,8 +5,9 @@
 package impl
 
 import (
+	"cmp"
 	"reflect"
-	"sort"
+	"slices"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/internal/errors"
@@ -301,22 +302,36 @@ func appendMap(b []byte, mapv reflect.Value, mapi *mapInfo, f *coderFieldInfo, o
 
 func appendMapDeterministic(b []byte, mapv reflect.Value, mapi *mapInfo, f *coderFieldInfo, opts marshalOptions) ([]byte, error) {
 	keys := mapv.MapKeys()
-	sort.Slice(keys, func(i, j int) bool {
-		switch keys[i].Kind() {
-		case reflect.Bool:
-			return !keys[i].Bool() && keys[j].Bool()
-		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-			return keys[i].Int() < keys[j].Int()
-		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-			return keys[i].Uint() < keys[j].Uint()
-		case reflect.Float32, reflect.Float64:
-			return keys[i].Float() < keys[j].Float()
-		case reflect.String:
-			return keys[i].String() < keys[j].String()
-		default:
-			panic("invalid kind: " + keys[i].Kind().String())
-		}
-	})
+	switch kind := mapv.Type().Key().Kind(); kind {
+	case reflect.Bool:
+		slices.SortFunc(keys, func(x, y reflect.Value) int {
+			if x.Bool() == y.Bool() {
+				return 0
+			}
+			if x.Bool() {
+				return 1
+			}
+			return -1
+		})
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		slices.SortFunc(keys, func(x, y reflect.Value) int {
+			return cmp.Compare(x.Int(), y.Int())
+		})
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		slices.SortFunc(keys, func(x, y reflect.Value) int {
+			return cmp.Compare(x.Uint(), y.Uint())
+		})
+	case reflect.Float32, reflect.Float64:
+		slices.SortFunc(keys, func(x, y reflect.Value) int {
+			return cmp.Compare(x.Float(), y.Float())
+		})
+	case reflect.String:
+		slices.SortFunc(keys, func(x, y reflect.Value) int {
+			return cmp.Compare(x.String(), y.String())
+		})
+	default:
+		panic("invalid kind: " + kind.String())
+	}
 	for _, key := range keys {
 		var err error
 		b = protowire.AppendVarint(b, f.wiretag)
