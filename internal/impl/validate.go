@@ -530,9 +530,10 @@ State:
 						return out, ValidationUnknown
 					default:
 						xvi := getExtensionFieldInfo(xt).validation
-						if xvi.mi != nil {
-							xvi.mi.init()
+						if xvi.mi == nil {
+							return out, ValidationUnknown
 						}
+						xvi.mi.init()
 						states = append(states, validationState{
 							typ:  xvi.typ,
 							mi:   xvi.mi,
