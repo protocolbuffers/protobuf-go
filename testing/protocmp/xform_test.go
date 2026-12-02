@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 
 	testpb "google.golang.org/protobuf/internal/testprotos/test"
+	textpb "google.golang.org/protobuf/internal/testprotos/textpb2"
 )
 
 func init() {
@@ -294,6 +295,104 @@ func TestTransform(t *testing.T) {
 			t.Errorf("got.Unwrap() = %p, want %p", got.Unwrap(), in)
 		}
 	})
+}
+
+func nestedAny(t *testing.T, depth int) *anypb.Any {
+	t.Helper()
+	var cur proto.Message = &testpb.TestAllTypes{OptionalInt32: proto.Int32(42)}
+	for i := 0; i < depth; i++ {
+		a, err := anypb.New(cur)
+		if err != nil {
+			t.Fatalf("anypb.New() at depth %d failed: %v", i, err)
+		}
+		cur = a
+	}
+	return cur.(*anypb.Any)
+}
+
+func TestTransformAnyRecursionLimit(t *testing.T) {
+	depth := defaultRecursionLimit + 5
+	in := nestedAny(t, depth)
+
+	m := newTransformer().transformMessage(in.ProtoReflect())
+	for i := 0; i < defaultRecursionLimit; i++ {
+		next, ok := m["value"].(Message)
+		if !ok {
+			t.Fatalf("transformMessage(depth=%d) value at depth %d has type %T, want Message", depth, i, m["value"])
+		}
+		m = next
+	}
+	if _, ok := m["value"].([]byte); !ok {
+		t.Errorf("transformMessage(depth=%d) value at depth %d has type %T, want []byte", depth, defaultRecursionLimit, m["value"])
+	}
+}
+
+func TestTransformAnyRecursionLimitCmpEqual(t *testing.T) {
+	depth := defaultRecursionLimit + 5
+	in := nestedAny(t, depth)
+	if !cmp.Equal(in, in, Transform()) {
+		t.Errorf("cmp.Equal(depth=%d, depth=%d, Transform()) = false, want true", depth, depth)
+	}
+}
+
+func TestTransformAnyRecursionLimitString(t *testing.T) {
+	depth := defaultRecursionLimit + 5
+	in := nestedAny(t, depth)
+	got := newTransformer().transformMessage(in.ProtoReflect())
+	if s := got.String(); s == "" {
+		t.Errorf("Message.String() on depth=%d nested Any = %q, want non-empty", depth, s)
+	}
+}
+
+func TestTransformAnyAlternatingRecursionLimit(t *testing.T) {
+	pairs := defaultRecursionLimit/2 + 5
+	var cur proto.Message = &testpb.TestAllTypes{OptionalInt32: proto.Int32(42)}
+	for i := 0; i < pairs; i++ {
+		a, err := anypb.New(cur)
+		if err != nil {
+			t.Fatalf("anypb.New() at pair %d failed: %v", i, err)
+		}
+		cur = &textpb.KnownTypes{OptAny: a}
+	}
+	root, err := anypb.New(cur)
+	if err != nil {
+		t.Fatalf("anypb.New(root) failed: %v", err)
+	}
+
+	m := newTransformer().transformMessage(root.ProtoReflect())
+	for i := 0; i < defaultRecursionLimit/2; i++ {
+		kt, ok := m["value"].(Message)
+		if !ok {
+			t.Fatalf("transformMessage(pairs=%d) value at pair %d has type %T, want Message", pairs, i, m["value"])
+		}
+		next, ok := kt["opt_any"].(Message)
+		if !ok {
+			t.Fatalf("transformMessage(pairs=%d) opt_any at pair %d has type %T, want Message", pairs, i, kt["opt_any"])
+		}
+		m = next
+	}
+	if _, ok := m["value"].([]byte); !ok {
+		t.Errorf("transformMessage(pairs=%d) value after %d pairs has type %T, want []byte", pairs, defaultRecursionLimit/2, m["value"])
+	}
+}
+
+func TestTransformAnyWireDepthLimit(t *testing.T) {
+	pairs := defaultRecursionLimit/2 + 5
+	deep := &testpb.TestAllTypes{OptionalInt32: proto.Int32(1)}
+	for i := 0; i < pairs; i++ {
+		deep = &testpb.TestAllTypes{
+			OptionalNestedMessage: &testpb.TestAllTypes_NestedMessage{Corecursive: deep},
+		}
+	}
+	a, err := anypb.New(deep)
+	if err != nil {
+		t.Fatalf("anypb.New(deep) failed: %v", err)
+	}
+
+	got := newTransformer().transformMessage(a.ProtoReflect())
+	if _, ok := got["value"].([]byte); !ok {
+		t.Errorf("transformMessage(wireDepth=%d) value has type %T, want []byte", 2*pairs+1, got["value"])
+	}
 }
 
 func enumOf(e protoreflect.Enum) Enum {
