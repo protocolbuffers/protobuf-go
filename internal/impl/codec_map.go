@@ -71,11 +71,17 @@ func encoderFuncsForMap(fd protoreflect.FieldDescriptor, ft reflect.Type) (value
 	}
 	switch valField.Kind() {
 	case protoreflect.MessageKind:
-		funcs.merge = mergeMapOfMessage
+		funcs.merge = func(dst, src pointer, f *coderFieldInfo, opts mergeOptions) {
+			mergeMapOfMessage(dst, src, mapi, f, opts)
+		}
 	case protoreflect.BytesKind:
-		funcs.merge = mergeMapOfBytes
+		funcs.merge = func(dst, src pointer, f *coderFieldInfo, opts mergeOptions) {
+			mergeMapOfBytes(dst, src, mapi, f, opts)
+		}
 	default:
-		funcs.merge = mergeMap
+		funcs.merge = func(dst, src pointer, f *coderFieldInfo, opts mergeOptions) {
+			mergeMap(dst, src, mapi, f, opts)
+		}
 	}
 	if valFuncs.isInit != nil {
 		funcs.isInit = func(p pointer, f *coderFieldInfo) error {
@@ -95,13 +101,15 @@ func sizeMap(mapv reflect.Value, mapi *mapInfo, f *coderFieldInfo, opts marshalO
 		return 0
 	}
 	n := 0
+	kv := mapi.conv.kvPool.get()
+	defer mapi.conv.kvPool.put(kv)
 	iter := mapv.MapRange()
 	for iter.Next() {
-		key := mapi.conv.keyConv.PBValueOf(iter.Key()).MapKey()
-		keySize := mapi.keyFuncs.size(key.Value(), mapKeyTagSize, opts)
+		key := mapi.conv.keyConv.PBValueOf(kv.key(iter))
+		keySize := mapi.keyFuncs.size(key, mapKeyTagSize, opts)
 		var valSize int
-		value := mapi.conv.valConv.PBValueOf(iter.Value())
 		if f.mi == nil {
+			value := mapi.conv.valConv.PBValueOf(kv.value(iter))
 			valSize = mapi.valFuncs.size(value, mapValTagSize, opts)
 		} else {
 			p := pointerOfValue(iter.Value())
@@ -242,14 +250,14 @@ func consumeMapOfMessage(b []byte, mapv reflect.Value, wtyp protowire.Type, mapi
 
 func appendMapItem(b []byte, keyrv, valrv reflect.Value, mapi *mapInfo, f *coderFieldInfo, opts marshalOptions) ([]byte, error) {
 	if f.mi == nil {
-		key := mapi.conv.keyConv.PBValueOf(keyrv).MapKey()
+		key := mapi.conv.keyConv.PBValueOf(keyrv)
 		val := mapi.conv.valConv.PBValueOf(valrv)
 		size := 0
-		size += mapi.keyFuncs.size(key.Value(), mapKeyTagSize, opts)
+		size += mapi.keyFuncs.size(key, mapKeyTagSize, opts)
 		size += mapi.valFuncs.size(val, mapValTagSize, opts)
 		b = protowire.AppendVarint(b, uint64(size))
 		before := len(b)
-		b, err := mapi.keyFuncs.marshal(b, key.Value(), mapi.keyWiretag, opts)
+		b, err := mapi.keyFuncs.marshal(b, key, mapi.keyWiretag, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -259,14 +267,14 @@ func appendMapItem(b []byte, keyrv, valrv reflect.Value, mapi *mapInfo, f *coder
 		}
 		return b, err
 	} else {
-		key := mapi.conv.keyConv.PBValueOf(keyrv).MapKey()
+		key := mapi.conv.keyConv.PBValueOf(keyrv)
 		val := pointerOfValue(valrv)
 		valSize := f.mi.sizePointer(val, opts)
 		size := 0
-		size += mapi.keyFuncs.size(key.Value(), mapKeyTagSize, opts)
+		size += mapi.keyFuncs.size(key, mapKeyTagSize, opts)
 		size += mapValTagSize + protowire.SizeBytes(valSize)
 		b = protowire.AppendVarint(b, uint64(size))
-		b, err := mapi.keyFuncs.marshal(b, key.Value(), mapi.keyWiretag, opts)
+		b, err := mapi.keyFuncs.marshal(b, key, mapi.keyWiretag, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -288,11 +296,13 @@ func appendMap(b []byte, mapv reflect.Value, mapi *mapInfo, f *coderFieldInfo, o
 	if opts.Deterministic() {
 		return appendMapDeterministic(b, mapv, mapi, f, opts)
 	}
+	kv := mapi.conv.kvPool.get()
+	defer mapi.conv.kvPool.put(kv)
 	iter := mapv.MapRange()
 	for iter.Next() {
 		var err error
 		b = protowire.AppendVarint(b, f.wiretag)
-		b, err = appendMapItem(b, iter.Key(), iter.Value(), mapi, f, opts)
+		b, err = appendMapItem(b, kv.key(iter), kv.value(iter), mapi, f, opts)
 		if err != nil {
 			return b, err
 		}
@@ -344,6 +354,8 @@ func appendMapDeterministic(b []byte, mapv reflect.Value, mapi *mapInfo, f *code
 }
 
 func isInitMap(mapv reflect.Value, mapi *mapInfo, f *coderFieldInfo) error {
+	// MapRange Value() is used directly since map values here are message pointers
+	// and do not allocate, or only need a single value check.
 	if mi := f.mi; mi != nil {
 		mi.init()
 		if !mi.needsInitCheck {
@@ -368,53 +380,60 @@ func isInitMap(mapv reflect.Value, mapi *mapInfo, f *coderFieldInfo) error {
 	return nil
 }
 
-func mergeMap(dst, src pointer, f *coderFieldInfo, opts mergeOptions) {
-	dstm := dst.AsValueOf(f.ft).Elem()
+func mergeMap(dst, src pointer, mapi *mapInfo, f *coderFieldInfo, opts mergeOptions) {
 	srcm := src.AsValueOf(f.ft).Elem()
 	if srcm.Len() == 0 {
 		return
 	}
+	dstm := dst.AsValueOf(f.ft).Elem()
 	if dstm.IsNil() {
-		dstm.Set(reflect.MakeMap(f.ft))
+		dstm.Set(reflect.MakeMapWithSize(f.ft, srcm.Len()))
 	}
+	kv := mapi.conv.kvPool.get()
+	defer mapi.conv.kvPool.put(kv)
 	iter := srcm.MapRange()
 	for iter.Next() {
-		dstm.SetMapIndex(iter.Key(), iter.Value())
+		dstm.SetMapIndex(kv.key(iter), kv.value(iter))
 	}
 }
 
-func mergeMapOfBytes(dst, src pointer, f *coderFieldInfo, opts mergeOptions) {
-	dstm := dst.AsValueOf(f.ft).Elem()
+func mergeMapOfBytes(dst, src pointer, mapi *mapInfo, f *coderFieldInfo, opts mergeOptions) {
 	srcm := src.AsValueOf(f.ft).Elem()
 	if srcm.Len() == 0 {
 		return
 	}
+	dstm := dst.AsValueOf(f.ft).Elem()
 	if dstm.IsNil() {
-		dstm.Set(reflect.MakeMap(f.ft))
+		dstm.Set(reflect.MakeMapWithSize(f.ft, srcm.Len()))
 	}
+	kv := mapi.conv.kvPool.get()
+	defer mapi.conv.kvPool.put(kv)
 	iter := srcm.MapRange()
 	for iter.Next() {
-		dstm.SetMapIndex(iter.Key(), reflect.ValueOf(append(emptyBuf[:], iter.Value().Bytes()...)))
+		dstm.SetMapIndex(kv.key(iter), reflect.ValueOf(append(emptyBuf[:], kv.value(iter).Bytes()...)))
 	}
 }
 
-func mergeMapOfMessage(dst, src pointer, f *coderFieldInfo, opts mergeOptions) {
-	dstm := dst.AsValueOf(f.ft).Elem()
+func mergeMapOfMessage(dst, src pointer, mapi *mapInfo, f *coderFieldInfo, opts mergeOptions) {
 	srcm := src.AsValueOf(f.ft).Elem()
 	if srcm.Len() == 0 {
 		return
 	}
+	dstm := dst.AsValueOf(f.ft).Elem()
 	if dstm.IsNil() {
-		dstm.Set(reflect.MakeMap(f.ft))
+		dstm.Set(reflect.MakeMapWithSize(f.ft, srcm.Len()))
 	}
+	kv := mapi.conv.kvPool.get()
+	defer mapi.conv.kvPool.put(kv)
 	iter := srcm.MapRange()
 	for iter.Next() {
+		v := iter.Value()
 		val := reflect.New(f.ft.Elem().Elem())
 		if f.mi != nil {
-			f.mi.mergePointer(pointerOfValue(val), pointerOfValue(iter.Value()), opts)
+			f.mi.mergePointer(pointerOfValue(val), pointerOfValue(v), opts)
 		} else {
-			opts.Merge(asMessage(val), asMessage(iter.Value()))
+			opts.Merge(asMessage(val), asMessage(v))
 		}
-		dstm.SetMapIndex(iter.Key(), val)
+		dstm.SetMapIndex(kv.key(iter), val)
 	}
 }
