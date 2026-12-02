@@ -25,17 +25,19 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
+const defaultRecursionLimit = 100
+
 // Format returns a formatted string for the message.
 func Format(m proto.Message) string {
-	return string(appendMessage(nil, m.ProtoReflect()))
+	return string(appendMessage(nil, m.ProtoReflect(), 0, false))
 }
 
 // FormatValue returns a formatted string for an arbitrary value.
 func FormatValue(v protoreflect.Value, fd protoreflect.FieldDescriptor) string {
-	return string(appendValue(nil, v, fd))
+	return string(appendValue(nil, v, fd, 0, false))
 }
 
-func appendValue(b []byte, v protoreflect.Value, fd protoreflect.FieldDescriptor) []byte {
+func appendValue(b []byte, v protoreflect.Value, fd protoreflect.FieldDescriptor, budget int, inExpansion bool) []byte {
 	switch v := v.Interface().(type) {
 	case nil:
 		return append(b, "<invalid>"...)
@@ -48,11 +50,11 @@ func appendValue(b []byte, v protoreflect.Value, fd protoreflect.FieldDescriptor
 	case protoreflect.EnumNumber:
 		return appendEnum(b, v, fd)
 	case protoreflect.Message:
-		return appendMessage(b, v)
+		return appendMessage(b, v, budget, inExpansion)
 	case protoreflect.List:
-		return appendList(b, v, fd)
+		return appendList(b, v, fd, budget, inExpansion)
 	case protoreflect.Map:
-		return appendMap(b, v, fd)
+		return appendMap(b, v, fd, budget, inExpansion)
 	default:
 		panic(fmt.Sprintf("invalid type: %T", v))
 	}
@@ -67,16 +69,19 @@ func appendEnum(b []byte, v protoreflect.EnumNumber, fd protoreflect.FieldDescri
 	return strconv.AppendInt(b, int64(v), 10)
 }
 
-func appendMessage(b []byte, m protoreflect.Message) []byte {
-	if b2 := appendKnownMessage(b, m); b2 != nil {
+func appendMessage(b []byte, m protoreflect.Message, budget int, inExpansion bool) []byte {
+	if b2 := appendKnownMessage(b, m, budget, inExpansion); b2 != nil {
 		return b2
 	}
 
+	if inExpansion {
+		budget--
+	}
 	b = append(b, '{')
 	order.RangeFields(m, order.IndexNameFieldOrder, func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 		b = append(b, fd.TextName()...)
 		b = append(b, ':')
-		b = appendValue(b, v, fd)
+		b = appendValue(b, v, fd, budget, inExpansion)
 		b = append(b, delim()...)
 		return true
 	})
@@ -88,7 +93,7 @@ func appendMessage(b []byte, m protoreflect.Message) []byte {
 
 var protocmpMessageType = reflect.TypeOf(map[string]any(nil))
 
-func appendKnownMessage(b []byte, m protoreflect.Message) []byte {
+func appendKnownMessage(b []byte, m protoreflect.Message, budget int, inExpansion bool) []byte {
 	md := m.Descriptor()
 	fds := md.Fields()
 	switch md.FullName() {
@@ -105,22 +110,33 @@ func appendKnownMessage(b []byte, m protoreflect.Message) []byte {
 			}
 			msgVal = v.ProtoReflect()
 		} else {
+			if !inExpansion {
+				inExpansion = true
+				budget = defaultRecursionLimit
+			}
+			if budget <= 0 {
+				return nil
+			}
 			val := m.Get(fds.ByNumber(genid.Any_Value_field_number)).Bytes()
 			mt, err := protoregistry.GlobalTypes.FindMessageByURL(url)
 			if err != nil {
 				return nil
 			}
 			msgVal = mt.New()
-			err = proto.UnmarshalOptions{AllowPartial: true}.Unmarshal(val, msgVal.Interface())
+			err = proto.UnmarshalOptions{
+				AllowPartial:   true,
+				RecursionLimit: budget,
+			}.Unmarshal(val, msgVal.Interface())
 			if err != nil {
 				return nil
 			}
+			budget--
 		}
 
 		b = append(b, '{')
 		b = append(b, "["+url+"]"...)
 		b = append(b, ':')
-		b = appendMessage(b, msgVal)
+		b = appendMessage(b, msgVal, budget, inExpansion)
 		b = append(b, '}')
 		return b
 
@@ -163,7 +179,7 @@ func appendKnownMessage(b []byte, m protoreflect.Message) []byte {
 		genid.StringValue_message_fullname,
 		genid.BytesValue_message_fullname:
 		fd := fds.ByNumber(genid.WrapperValue_Value_field_number)
-		return appendValue(b, m.Get(fd), fd)
+		return appendValue(b, m.Get(fd), fd, budget, inExpansion)
 	}
 
 	return nil
@@ -226,10 +242,10 @@ func appendUnknown(b []byte, raw protoreflect.RawFields) []byte {
 	return b
 }
 
-func appendList(b []byte, v protoreflect.List, fd protoreflect.FieldDescriptor) []byte {
+func appendList(b []byte, v protoreflect.List, fd protoreflect.FieldDescriptor, budget int, inExpansion bool) []byte {
 	b = append(b, '[')
 	for i := 0; i < v.Len(); i++ {
-		b = appendValue(b, v.Get(i), fd)
+		b = appendValue(b, v.Get(i), fd, budget, inExpansion)
 		b = append(b, delim()...)
 	}
 	b = bytes.TrimRight(b, delim())
@@ -237,12 +253,12 @@ func appendList(b []byte, v protoreflect.List, fd protoreflect.FieldDescriptor) 
 	return b
 }
 
-func appendMap(b []byte, v protoreflect.Map, fd protoreflect.FieldDescriptor) []byte {
+func appendMap(b []byte, v protoreflect.Map, fd protoreflect.FieldDescriptor, budget int, inExpansion bool) []byte {
 	b = append(b, '{')
 	order.RangeEntries(v, order.GenericKeyOrder, func(k protoreflect.MapKey, v protoreflect.Value) bool {
-		b = appendValue(b, k.Value(), fd.MapKey())
+		b = appendValue(b, k.Value(), fd.MapKey(), budget, inExpansion)
 		b = append(b, ':')
-		b = appendValue(b, v, fd.MapValue())
+		b = appendValue(b, v, fd.MapValue(), budget, inExpansion)
 		b = append(b, delim()...)
 		return true
 	})

@@ -6,6 +6,7 @@ package msgfmt_test
 
 import (
 	"math"
+	"strings"
 	"sync"
 	"testing"
 
@@ -250,5 +251,84 @@ func TestFormat(t *testing.T) {
 				t.Errorf("Format() mismatch (-want +got):\n%v", diff)
 			}
 		})
+	}
+}
+
+func wrapAny(t *testing.T, m proto.Message) *anypb.Any {
+	t.Helper()
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatalf("proto.Marshal() error: %v", err)
+	}
+	return &anypb.Any{
+		TypeUrl: "type.googleapis.com/" + string(m.ProtoReflect().Descriptor().FullName()),
+		Value:   b,
+	}
+}
+
+func nestedAny(t *testing.T, depth int, leaf proto.Message) *anypb.Any {
+	t.Helper()
+	m := leaf
+	for i := 0; i < depth; i++ {
+		m = wrapAny(t, m)
+	}
+	return m.(*anypb.Any)
+}
+
+func nestedMessage(pairs int) *testpb.TestAllTypes {
+	m := &testpb.TestAllTypes{OptionalInt32: proto.Int32(42)}
+	for i := 0; i < pairs; i++ {
+		m = &testpb.TestAllTypes{
+			OptionalNestedMessage: &testpb.TestAllTypes_NestedMessage{
+				Corecursive: m,
+			},
+		}
+	}
+	return m
+}
+
+func TestFormatAnyAtRecursionLimit(t *testing.T) {
+	leaf := &testpb.TestAllTypes{OptionalInt32: proto.Int32(42)}
+	got := msgfmt.Format(nestedAny(t, 100, leaf))
+	if !strings.Contains(got, "optional_int32:42") || strings.Contains(got, "type_url:") {
+		t.Errorf("Format(nestedAny(100)) = %q, want fully expanded leaf without raw type_url", got)
+	}
+}
+
+func TestFormatAnyExceedsRecursionLimit(t *testing.T) {
+	leaf := &testpb.TestAllTypes{OptionalInt32: proto.Int32(42)}
+	got := msgfmt.Format(nestedAny(t, 101, leaf))
+	if n := strings.Count(got, "[type.googleapis.com/google.protobuf.Any]:"); n != 100 {
+		t.Errorf("Format(nestedAny(101)) expanded %d Any wrappers, want 100", n)
+	}
+	if !strings.Contains(got, `type_url:"type.googleapis.com/goproto.proto.test.TestAllTypes"`) || strings.Contains(got, "optional_int32:42") {
+		t.Errorf("Format(nestedAny(101)) = %q, want raw Any fallback at limit", got)
+	}
+}
+
+func TestFormatDeepMessageInsideAny(t *testing.T) {
+	// 50 pairs = 101 nested messages, exceeding the remaining Unmarshal budget.
+	got := msgfmt.Format(wrapAny(t, nestedMessage(50)))
+	if !strings.Contains(got, `type_url:"type.googleapis.com/goproto.proto.test.TestAllTypes"`) || strings.Contains(got, "optional_int32:42") {
+		t.Errorf("Format(wrapAny(nestedMessage(50))) = %q, want raw Any fallback", got)
+	}
+}
+
+func TestFormatInterleavedMessagesAndAny(t *testing.T) {
+	// 50 (Any -> KnownTypes) pairs consume all 100 budget levels before the inner Any.
+	m := wrapAny(t, &testpb.TestAllTypes{OptionalInt32: proto.Int32(42)})
+	for i := 0; i < 50; i++ {
+		m = wrapAny(t, &textpb.KnownTypes{OptAny: m})
+	}
+	got := msgfmt.Format(m)
+	if !strings.Contains(got, `type_url:"type.googleapis.com/goproto.proto.test.TestAllTypes"`) || strings.Contains(got, "optional_int32:42") {
+		t.Errorf("Format(interleaved 50 Any/KnownTypes pairs) = %q, want raw Any fallback", got)
+	}
+}
+
+func TestFormatDeepNonAnyUnaffected(t *testing.T) {
+	got := msgfmt.Format(nestedMessage(55))
+	if !strings.Contains(got, "optional_int32:42") {
+		t.Errorf("Format(nestedMessage(55)) = %q, want substring %q", got, "optional_int32:42")
 	}
 }
