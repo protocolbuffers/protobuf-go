@@ -2850,6 +2850,28 @@ func TestUnmarshal(t *testing.T) {
 		umo:          protojson.UnmarshalOptions{RecursionLimit: 5, DiscardUnknown: true},
 		wantErr:      "exceeded max recursion depth",
 	}, {
+		desc:         "just at recursion limit: Any with WKT",
+		inputMessage: &anypb.Any{},
+		inputText:    `{"@type":"type.googleapis.com/google.protobuf.Int32Value","value":1}`,
+		umo:          protojson.UnmarshalOptions{RecursionLimit: 2},
+	}, {
+		desc:         "exceed recursion limit: Any with WKT",
+		inputMessage: &anypb.Any{},
+		inputText:    `{"@type":"type.googleapis.com/google.protobuf.Int32Value","value":1}`,
+		umo:          protojson.UnmarshalOptions{RecursionLimit: 1},
+		wantErr:      "exceeded max recursion depth",
+	}, {
+		desc:         "just at recursion limit: nested Any with WKT",
+		inputMessage: &anypb.Any{},
+		inputText:    `{"@type":"type.googleapis.com/google.protobuf.Any","value":{"@type":"type.googleapis.com/google.protobuf.Int32Value","value":1}}`,
+		umo:          protojson.UnmarshalOptions{RecursionLimit: 3},
+	}, {
+		desc:         "exceed recursion limit: nested Any with WKT",
+		inputMessage: &anypb.Any{},
+		inputText:    `{"@type":"type.googleapis.com/google.protobuf.Any","value":{"@type":"type.googleapis.com/google.protobuf.Int32Value","value":1}}`,
+		umo:          protojson.UnmarshalOptions{RecursionLimit: 2},
+		wantErr:      "exceeded max recursion depth",
+	}, {
 		desc:         "Object missing value: no DiscardUnknown",
 		inputMessage: &testpb.TestAllTypes{},
 		inputText:    `{"":}`,
