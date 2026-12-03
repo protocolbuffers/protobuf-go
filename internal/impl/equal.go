@@ -202,11 +202,17 @@ func equalUnknown(x, y protoreflect.RawFields) bool {
 	my := make(map[protoreflect.FieldNumber]protoreflect.RawFields)
 	for len(x) > 0 {
 		fnum, _, n := protowire.ConsumeField(x)
+		if n < 0 {
+			return false
+		}
 		mx[fnum] = append(mx[fnum], x[:n]...)
 		x = x[n:]
 	}
 	for len(y) > 0 {
 		fnum, _, n := protowire.ConsumeField(y)
+		if n < 0 {
+			return false
+		}
 		my[fnum] = append(my[fnum], y[:n]...)
 		y = y[n:]
 	}

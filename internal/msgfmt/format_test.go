@@ -163,6 +163,13 @@ func TestFormat(t *testing.T) {
 		}(),
 		want: `{50000:100, 50001:0x000000c8, 50002:0x000000000000012c, 50003:"hello", 50004:{1:[100, 0x000000c8, 0x000000000000012c, "hello", {1:[100, 0x000000c8, 0x000000000000012c, "hello"]}]}}`,
 	}, {
+		in: func() proto.Message {
+			m := &testpb.TestAllTypes{}
+			m.ProtoReflect().SetUnknown([]byte{0x08, 0x01, 0xff})
+			return m
+		}(),
+		want: `{}`,
+	}, {
 		in: &textpb.KnownTypes{
 			OptAny: &anypb.Any{
 				TypeUrl: "google.golang.org/goproto.proto.test.TestAllTypes",

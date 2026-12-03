@@ -189,6 +189,9 @@ func appendUnknown(b []byte, raw protoreflect.RawFields) []byte {
 	rs := make(map[protoreflect.FieldNumber][]protoreflect.RawFields)
 	for len(raw) > 0 {
 		num, _, n := protowire.ConsumeField(raw)
+		if n < 0 {
+			return b
+		}
 		rs[num] = append(rs[num], raw[:n])
 		raw = raw[n:]
 	}

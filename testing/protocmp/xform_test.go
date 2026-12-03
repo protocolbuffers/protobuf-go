@@ -255,6 +255,16 @@ func TestTransform(t *testing.T) {
 				protopack.Tag{Number: 50004, Type: protopack.EndGroupType},
 			}.Marshal()),
 		},
+	}, {
+		in: func() proto.Message {
+			m := &testpb.TestAllTypes{}
+			m.ProtoReflect().SetUnknown([]byte{0x08, 0x01, 0xff})
+			return m
+		}(),
+		want: Message{
+			messageTypeKey: messageMetaOf(&testpb.TestAllTypes{}),
+			"0":            protoreflect.RawFields{0x08, 0x01, 0xff},
+		},
 	}}
 	for _, tt := range tests {
 		t.Run("", func(t *testing.T) {

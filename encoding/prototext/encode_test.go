@@ -1005,6 +1005,15 @@ req_nested: {}
 102: "世界"
 `,
 	}, {
+		desc: "malformed unknown",
+		mo:   prototext.MarshalOptions{EmitUnknown: true},
+		input: func() proto.Message {
+			m := new(pb2.Scalars)
+			m.ProtoReflect().SetUnknown([]byte{0x08, 0x01, 0xff})
+			return m
+		}(),
+		want: "",
+	}, {
 		desc: "extensions of non-repeated fields",
 		input: func() proto.Message {
 			m := &pb2.Extensions{

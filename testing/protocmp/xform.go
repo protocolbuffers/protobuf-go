@@ -286,7 +286,14 @@ func (xf *transformer) transformMessageDepth(m protoreflect.Message, budget int,
 	})
 
 	// Handle unknown fields.
-	for b := m.GetUnknown(); len(b) > 0; {
+	b := m.GetUnknown()
+	if !b.IsValid() {
+		// Field number 0 is never valid on the wire; storing invalid raw bytes
+		// under "0" preserves byte-for-byte comparison and IgnoreUnknown().
+		mx["0"] = append(protoreflect.RawFields(nil), b...)
+		b = nil
+	}
+	for len(b) > 0 {
 		num, _, n := protowire.ConsumeField(b)
 		s := strconv.Itoa(int(num))
 		b2, _ := mx[s].(protoreflect.RawFields)

@@ -192,7 +192,9 @@ func (e encoder) marshalMessage(m protoreflect.Message, inclDelims bool) error {
 
 	// Marshal unknown fields.
 	if e.opts.EmitUnknown {
-		e.marshalUnknown(m.GetUnknown())
+		if b := m.GetUnknown(); len(b) > 0 && b.IsValid() {
+			e.marshalUnknown(b)
+		}
 	}
 
 	return nil

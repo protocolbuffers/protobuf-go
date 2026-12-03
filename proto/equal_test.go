@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/internal/protobuild"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protopack"
+	"google.golang.org/protobuf/types/dynamicpb"
 
 	testpb "google.golang.org/protobuf/internal/testprotos/test"
 	test3pb "google.golang.org/protobuf/internal/testprotos/test3"
@@ -872,6 +873,37 @@ func TestEqual(t *testing.T) {
 			protopack.Tag{100000, protopack.VarintType}, protopack.Varint(1),
 		}.Marshal()},
 		protobuild.Message{},
+	))...)
+
+	unknownMsgs := []proto.Message{
+		&testpb.TestAllTypes{},
+		dynamicpb.NewMessage((&testpb.TestAllTypes{}).ProtoReflect().Descriptor()),
+	}
+	tests = append(tests, makeTest(test{desc: "UnknownReordered", eq: true}, makeXY(
+		protobuild.Message{protobuild.Unknown: protopack.Message{
+			protopack.Tag{100000, protopack.VarintType}, protopack.Varint(1),
+			protopack.Tag{100001, protopack.VarintType}, protopack.Varint(2),
+		}.Marshal()},
+		protobuild.Message{protobuild.Unknown: protopack.Message{
+			protopack.Tag{100001, protopack.VarintType}, protopack.Varint(2),
+			protopack.Tag{100000, protopack.VarintType}, protopack.Varint(1),
+		}.Marshal()},
+		unknownMsgs...,
+	))...)
+	tests = append(tests, makeTest(test{desc: "UnknownMalformed", eq: true}, makeXY(
+		protobuild.Message{protobuild.Unknown: []byte{0x08, 0x01, 0xff}},
+		protobuild.Message{protobuild.Unknown: []byte{0x08, 0x01, 0xff}},
+		unknownMsgs...,
+	))...)
+	tests = append(tests, makeTest(test{desc: "UnknownMalformed"}, makeXY(
+		protobuild.Message{protobuild.Unknown: []byte{0x08, 0x01, 0xff}},
+		protobuild.Message{protobuild.Unknown: []byte{0x08, 0x80, 0x01}},
+		unknownMsgs...,
+	))...)
+	tests = append(tests, makeTest(test{desc: "UnknownMalformed"}, makeXY(
+		protobuild.Message{protobuild.Unknown: []byte{0x08, 0x80, 0x01}},
+		protobuild.Message{protobuild.Unknown: []byte{0x08, 0x01, 0xff}},
+		unknownMsgs...,
 	))...)
 
 	// Extensions.
