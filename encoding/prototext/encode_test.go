@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -1630,4 +1631,114 @@ func TestMarshalAppendAllocations(t *testing.T) {
 		t.Errorf("%v allocs/op when repeatedly appending to a slice", marshalAppendAllocs)
 		t.Errorf("expect amortized allocs/op to be identical")
 	}
+}
+
+func wrapAny(t *testing.T, m proto.Message) *anypb.Any {
+	t.Helper()
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatalf("proto.Marshal() error: %v", err)
+	}
+	return &anypb.Any{
+		TypeUrl: "type.googleapis.com/" + string(m.ProtoReflect().Descriptor().FullName()),
+		Value:   b,
+	}
+}
+
+func nestedAny(t *testing.T, depth int, leaf proto.Message) *anypb.Any {
+	t.Helper()
+	m := leaf
+	for i := 0; i < depth; i++ {
+		m = wrapAny(t, m)
+	}
+	return m.(*anypb.Any)
+}
+
+func nestedMessage(depth int) *pb2.Nested {
+	m := &pb2.Nested{OptString: proto.String("leaf")}
+	for i := 0; i < depth; i++ {
+		m = &pb2.Nested{OptNested: m}
+	}
+	return m
+}
+
+func TestMarshalAnyRecursionLimit(t *testing.T) {
+	leaf := &pb2.Scalars{OptInt32: proto.Int32(42)}
+
+	t.Run("at limit", func(t *testing.T) {
+		b, err := prototext.Marshal(nestedAny(t, 100, leaf))
+		if err != nil {
+			t.Fatalf("Marshal() error: %v", err)
+		}
+		got := string(b)
+		if !strings.Contains(got, "opt_int32:42") || strings.Contains(got, "type_url:") {
+			t.Errorf("Marshal(nestedAny(100)) = %q, want fully expanded leaf without raw type_url", got)
+		}
+	})
+
+	t.Run("exceeds limit", func(t *testing.T) {
+		in := nestedAny(t, 101, leaf)
+		b, err := prototext.Marshal(in)
+		if err != nil {
+			t.Fatalf("Marshal() error: %v", err)
+		}
+		got := string(b)
+		if n := strings.Count(got, "[type.googleapis.com/google.protobuf.Any]:"); n != 100 {
+			t.Errorf("Marshal(nestedAny(101)) expanded %d Any wrappers, want 100", n)
+		}
+		if !strings.Contains(got, `type_url:"type.googleapis.com/pb2.Scalars"`) || strings.Contains(got, "opt_int32:42") {
+			t.Errorf("Marshal(nestedAny(101)) = %q, want raw Any fallback at limit", got)
+		}
+		var roundTrip anypb.Any
+		if err := (prototext.UnmarshalOptions{RecursionLimit: 200}).Unmarshal(b, &roundTrip); err != nil {
+			t.Fatalf("Unmarshal() round-trip error: %v", err)
+		}
+		if !proto.Equal(in, &roundTrip) {
+			t.Errorf("round-trip mismatch after raw Any fallback")
+		}
+		if out := prototext.Format(in); !strings.Contains(out, `type_url: "type.googleapis.com/pb2.Scalars"`) || strings.Contains(out, "opt_int32: 42") {
+			t.Errorf("Format(nestedAny(101)) = %q, want non-empty output with raw Any fallback", out)
+		}
+		if out := in.String(); !strings.Contains(out, `type_url:"type.googleapis.com/pb2.Scalars"`) || strings.Contains(out, "opt_int32:42") {
+			t.Errorf("Message.String()(nestedAny(101)) = %q, want non-empty output with raw Any fallback", out)
+		}
+	})
+
+	t.Run("interleaved message and Any", func(t *testing.T) {
+		// 50 (Any -> KnownTypes) pairs consume all 100 recursion levels before the inner Any.
+		m := wrapAny(t, leaf)
+		for i := 0; i < 50; i++ {
+			m = wrapAny(t, &pb2.KnownTypes{OptAny: m})
+		}
+		b, err := prototext.Marshal(m)
+		if err != nil {
+			t.Fatalf("Marshal() error: %v", err)
+		}
+		got := string(b)
+		if !strings.Contains(got, `type_url:"type.googleapis.com/pb2.Scalars"`) || strings.Contains(got, "opt_int32:42") {
+			t.Errorf("Marshal(interleaved 50 Any/KnownTypes pairs) = %q, want raw Any fallback", got)
+		}
+	})
+
+	t.Run("deep message inside Any", func(t *testing.T) {
+		// 101 nested messages exceed the remaining Unmarshal recursion limit.
+		b, err := prototext.Marshal(wrapAny(t, nestedMessage(100)))
+		if err != nil {
+			t.Fatalf("Marshal() error: %v", err)
+		}
+		got := string(b)
+		if !strings.Contains(got, `type_url:"type.googleapis.com/pb2.Nested"`) || strings.Contains(got, `opt_string:"leaf"`) {
+			t.Errorf("Marshal(wrapAny(nestedMessage(100))) = %q, want raw Any fallback", got)
+		}
+	})
+
+	t.Run("deep non-Any unaffected", func(t *testing.T) {
+		b, err := prototext.Marshal(nestedMessage(110))
+		if err != nil {
+			t.Fatalf("Marshal() error: %v", err)
+		}
+		if !strings.Contains(string(b), `opt_string:"leaf"`) {
+			t.Errorf("Marshal(nestedMessage(110)) missing leaf field")
+		}
+	})
 }
