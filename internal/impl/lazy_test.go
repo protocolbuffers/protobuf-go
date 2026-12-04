@@ -5,19 +5,25 @@
 package impl_test
 
 import (
+	stderrors "errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"testing"
 	"unsafe"
 
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/internal/errors"
 	"google.golang.org/protobuf/internal/flags"
 	"google.golang.org/protobuf/internal/impl"
 	"google.golang.org/protobuf/internal/protobuild"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/runtime/protoimpl"
 	"google.golang.org/protobuf/testing/protocmp"
+	"google.golang.org/protobuf/testing/protopack"
 
 	lazytestpb "google.golang.org/protobuf/internal/testprotos/lazy"
 	"google.golang.org/protobuf/internal/testprotos/messageset/messagesetpb"
@@ -644,4 +650,170 @@ func roundtrip(t *testing.T, m proto.Message) proto.Message {
 		t.Fatalf("proto.Unmarshal failed: %v", err)
 	}
 	return n
+}
+
+type delimitedMessageSetHolder struct {
+	state         protoimpl.MessageState
+	Ms            *messagesetpb.MessageSet `protobuf:"group,1,opt,name=ms"`
+	Trailing      *int32                   `protobuf:"varint,2,opt,name=trailing"`
+	unknownFields protoimpl.UnknownFields
+}
+
+func (x *delimitedMessageSetHolder) ProtoReflect() protoreflect.Message {
+	return delimitedMessageSetHolderMI.MessageOf(x)
+}
+
+type delimitedMessageSetOuter struct {
+	state           protoimpl.MessageState
+	extensionFields protoimpl.ExtensionFields
+	unknownFields   protoimpl.UnknownFields
+}
+
+func (x *delimitedMessageSetOuter) ProtoReflect() protoreflect.Message {
+	return delimitedMessageSetOuterMI.MessageOf(x)
+}
+
+var (
+	delimitedMessageSetOnce     sync.Once
+	delimitedMessageSetInitErr  error
+	delimitedMessageSetHolderMI protoimpl.MessageInfo
+	delimitedMessageSetOuterMI  protoimpl.MessageInfo
+	delimitedMessageSetExt      *impl.ExtensionInfo
+)
+
+func initDelimitedMessageSetTypes(t *testing.T) {
+	t.Helper()
+	delimitedMessageSetOnce.Do(func() {
+		msFile := (*messagesetpb.MessageSet)(nil).ProtoReflect().Descriptor().ParentFile()
+		fd := mustMakeFileDesc(fmt.Sprintf(`
+			name: "delimited_mset_test.proto"
+			package: "delimited_mset_test"
+			syntax: "editions"
+			edition: EDITION_2023
+			dependency: %q
+			message_type: [{
+				name: "Holder"
+				field: [
+					{name:"ms" number:1 label:LABEL_OPTIONAL type:TYPE_MESSAGE type_name:".goproto.proto.messageset.MessageSet" options:{features:{message_encoding:DELIMITED}}},
+					{name:"trailing" number:2 label:LABEL_OPTIONAL type:TYPE_INT32}
+				]
+			}, {
+				name: "Outer"
+				extension_range: [{start:100 end:200}]
+			}]
+			extension: [{
+				name:"ext" extendee:".delimited_mset_test.Outer" number:100 label:LABEL_OPTIONAL type:TYPE_MESSAGE type_name:".delimited_mset_test.Holder"
+			}]
+		`, msFile.Path()), newFileRegistry(msFile))
+		delimitedMessageSetHolderMI = protoimpl.MessageInfo{
+			GoReflectType: reflect.TypeOf((*delimitedMessageSetHolder)(nil)),
+			Desc:          fd.Messages().ByName("Holder"),
+		}
+		delimitedMessageSetOuterMI = protoimpl.MessageInfo{
+			GoReflectType: reflect.TypeOf((*delimitedMessageSetOuter)(nil)),
+			Desc:          fd.Messages().ByName("Outer"),
+		}
+		delimitedMessageSetExt = &impl.ExtensionInfo{}
+		impl.InitExtensionInfo(
+			delimitedMessageSetExt,
+			fd.Extensions().ByName("ext"),
+			reflect.TypeOf((*delimitedMessageSetHolder)(nil)),
+		)
+		delimitedMessageSetInitErr = protoregistry.GlobalTypes.RegisterExtension(delimitedMessageSetExt)
+	})
+	if delimitedMessageSetInitErr != nil {
+		t.Fatalf("initDelimitedMessageSetTypes failed: %v", delimitedMessageSetInitErr)
+	}
+}
+
+func TestDelimitedMessageSet(t *testing.T) {
+	if !flags.ProtoLegacy {
+		t.Skip("MessageSet disabled; not built with the protolegacy tag")
+	}
+	initDelimitedMessageSetTypes(t)
+
+	msItem := protopack.Message{
+		protopack.Tag{Number: 1, Type: protopack.StartGroupType},
+		protopack.Tag{Number: 2, Type: protopack.VarintType}, protopack.Varint(lazytestpb.E_Rabbit_MessageSetExtension.TypeDescriptor().Number()),
+		protopack.Tag{Number: 3, Type: protopack.BytesType}, protopack.LengthPrefix(protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.BytesType}, protopack.String("Judy"),
+		}),
+		protopack.Tag{Number: 1, Type: protopack.EndGroupType},
+	}
+	validHolderWire := protopack.Message{
+		protopack.Tag{Number: 1, Type: protopack.StartGroupType},
+		msItem,
+		protopack.Tag{Number: 1, Type: protopack.EndGroupType},
+		protopack.Tag{Number: 2, Type: protopack.VarintType}, protopack.Varint(42),
+	}.Marshal()
+
+	t.Run("eager_valid", func(t *testing.T) {
+		var h delimitedMessageSetHolder
+		if err := proto.Unmarshal(validHolderWire, &h); err != nil {
+			t.Fatalf("proto.Unmarshal(validHolderWire) failed: %v", err)
+		}
+		if h.Trailing == nil || *h.Trailing != 42 {
+			t.Fatalf("Trailing = %v, want 42", h.Trailing)
+		}
+		got := proto.GetExtension(h.Ms, lazytestpb.E_Rabbit_MessageSetExtension).(*lazytestpb.Rabbit)
+		if got.GetName() != "Judy" {
+			t.Fatalf("Rabbit.Name = %q, want %q", got.GetName(), "Judy")
+		}
+	})
+
+	t.Run("unterminated_group", func(t *testing.T) {
+		unterminated := protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.StartGroupType},
+			msItem,
+		}.Marshal()
+		var h delimitedMessageSetHolder
+		err := proto.Unmarshal(unterminated, &h)
+		if err == nil {
+			t.Fatalf("proto.Unmarshal(unterminated) succeeded, want error")
+		}
+		if !stderrors.Is(err, proto.Error) {
+			t.Errorf("error %v does not wrap proto.Error", err)
+		}
+	})
+
+	t.Run("mismatched_end_group", func(t *testing.T) {
+		mismatched := protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.StartGroupType},
+			msItem,
+			protopack.Tag{Number: 2, Type: protopack.EndGroupType},
+		}.Marshal()
+		var h delimitedMessageSetHolder
+		err := proto.Unmarshal(mismatched, &h)
+		if err == nil {
+			t.Fatalf("proto.Unmarshal(mismatched) succeeded, want error")
+		}
+		if !stderrors.Is(err, proto.Error) {
+			t.Errorf("error %v does not wrap proto.Error", err)
+		}
+	})
+
+	t.Run("lazy_extension", func(t *testing.T) {
+		if !flags.LazyUnmarshalExtensions {
+			t.Skip("lazy extension unmarshaling disabled")
+		}
+		var outerWire []byte
+		outerWire = protowire.AppendTag(outerWire, 100, protowire.BytesType)
+		outerWire = protowire.AppendBytes(outerWire, validHolderWire)
+
+		var outer delimitedMessageSetOuter
+		if err := proto.Unmarshal(outerWire, &outer); err != nil {
+			t.Fatalf("proto.Unmarshal(outerWire) failed: %v", err)
+		}
+		if !impl.IsLazy(outer.ProtoReflect(), delimitedMessageSetExt.TypeDescriptor()) {
+			t.Fatalf("extension unexpectedly not lazy after Unmarshal")
+		}
+		got := proto.GetExtension(&outer, delimitedMessageSetExt).(*delimitedMessageSetHolder)
+		if got.Trailing == nil || *got.Trailing != 42 {
+			t.Fatalf("Trailing = %v, want 42", got.Trailing)
+		}
+		rabbit := proto.GetExtension(got.Ms, lazytestpb.E_Rabbit_MessageSetExtension).(*lazytestpb.Rabbit)
+		if rabbit.GetName() != "Judy" {
+			t.Fatalf("Rabbit.Name = %q, want %q", rabbit.GetName(), "Judy")
+		}
+	})
 }

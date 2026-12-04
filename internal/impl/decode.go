@@ -109,7 +109,7 @@ func (mi *MessageInfo) unmarshalPointer(b []byte, p pointer, groupTag protowire.
 		return out, errRecursionDepth
 	}
 	if flags.ProtoLegacy && mi.isMessageSet {
-		return unmarshalMessageSet(mi, b, p, opts)
+		return unmarshalMessageSet(mi, b, p, groupTag, opts)
 	}
 
 	lazyDecoding := LazyEnabled() // default

@@ -75,33 +75,49 @@ func SizeField(num protowire.Number) int {
 // If wantLen is true, the item values include the varint length prefix.
 // This is ugly, but simplifies the fast-path decoder in internal/impl.
 func Unmarshal(b []byte, wantLen bool, fn func(typeID protowire.Number, value []byte) error) error {
+	_, err := UnmarshalGroup(b, 0, wantLen, fn)
+	return err
+}
+
+// UnmarshalGroup parses a MessageSet, stopping at an EndGroup marker matching
+// groupTag when groupTag != 0. It returns the number of bytes consumed,
+// including the matching EndGroup marker.
+func UnmarshalGroup(b []byte, groupTag protowire.Number, wantLen bool, fn func(typeID protowire.Number, value []byte) error) (int, error) {
+	start := len(b)
 	for len(b) > 0 {
 		num, wtyp, n := protowire.ConsumeTag(b)
 		if n < 0 {
-			return protowire.ParseError(n)
+			return 0, protowire.ParseError(n)
 		}
 		b = b[n:]
 		if num != FieldItem || wtyp != protowire.StartGroupType {
+			if wtyp == protowire.EndGroupType && num == groupTag {
+				groupTag = 0
+				break
+			}
 			n := protowire.ConsumeFieldValue(num, wtyp, b)
 			if n < 0 {
-				return protowire.ParseError(n)
+				return 0, protowire.ParseError(n)
 			}
 			b = b[n:]
 			continue
 		}
 		typeID, value, n, err := ConsumeFieldValue(b, wantLen)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		b = b[n:]
 		if typeID == 0 {
 			continue
 		}
 		if err := fn(typeID, value); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	if groupTag != 0 {
+		return 0, errors.New("cannot parse invalid wire-format data")
+	}
+	return start - len(b), nil
 }
 
 // ConsumeFieldValue parses b as a MessageSet item field value until and including

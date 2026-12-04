@@ -115,7 +115,7 @@ func marshalMessageSetField(mi *MessageInfo, b []byte, x ExtensionField, opts ma
 	return b, nil
 }
 
-func unmarshalMessageSet(mi *MessageInfo, b []byte, p pointer, opts unmarshalOptions) (out unmarshalOutput, err error) {
+func unmarshalMessageSet(mi *MessageInfo, b []byte, p pointer, groupTag protowire.Number, opts unmarshalOptions) (out unmarshalOutput, err error) {
 	if !flags.ProtoLegacy {
 		return out, errors.New("no support for message_set_wire_format")
 	}
@@ -126,7 +126,7 @@ func unmarshalMessageSet(mi *MessageInfo, b []byte, p pointer, opts unmarshalOpt
 	}
 	ext := *ep
 	initialized := true
-	err = messageset.Unmarshal(b, true, func(num protowire.Number, v []byte) error {
+	out.n, err = messageset.UnmarshalGroup(b, groupTag, true, func(num protowire.Number, v []byte) error {
 		o, err := mi.unmarshalExtension(v, num, protowire.BytesType, ext, opts)
 		if err == errUnknown {
 			u := mi.mutableUnknownBytes(p)
@@ -139,7 +139,6 @@ func unmarshalMessageSet(mi *MessageInfo, b []byte, p pointer, opts unmarshalOpt
 		}
 		return err
 	})
-	out.n = len(b)
 	out.initialized = initialized
 	return out, err
 }
