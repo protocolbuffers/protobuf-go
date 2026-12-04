@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/protobuf/internal/flags"
 	"google.golang.org/protobuf/internal/impl"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	piface "google.golang.org/protobuf/runtime/protoiface"
 	"google.golang.org/protobuf/testing/protopack"
@@ -17,6 +18,7 @@ import (
 
 	"google.golang.org/protobuf/internal/testprotos/messageset/messagesetpb"
 	"google.golang.org/protobuf/internal/testprotos/messageset/msetextpb"
+	testpb "google.golang.org/protobuf/internal/testprotos/test"
 )
 
 // TestValidate tests the internal message validator.
@@ -88,5 +90,33 @@ func TestValidateMessageSetExtensionWithoutMessageInfo(t *testing.T) {
 	mt := (*messagesetpb.MessageSet)(nil).ProtoReflect().Type()
 	if _, got := impl.Validate(mt, piface.UnmarshalInput{Buf: wire, Resolver: resolver}); got != impl.ValidationUnknown {
 		t.Errorf("Validate(%x) = %v, want %v", wire, got, impl.ValidationUnknown)
+	}
+}
+
+func TestValidateDynamicExtension(t *testing.T) {
+	mt := (*testpb.TestAllExtensions)(nil).ProtoReflect().Type()
+	tests := []struct {
+		name string
+		ext  protoreflect.ExtensionDescriptor
+		want impl.ValidationStatus
+	}{
+		{"message", testpb.E_OptionalNestedMessage.TypeDescriptor().Descriptor(), impl.ValidationUnknown},
+		{"repeated_message", testpb.E_RepeatedNestedMessage.TypeDescriptor().Descriptor(), impl.ValidationUnknown},
+		{"packed_varint", testpb.E_RepeatedInt32.TypeDescriptor().Descriptor(), impl.ValidationInvalid},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := new(protoregistry.Types)
+			if err := resolver.RegisterExtension(dynamicpb.NewExtensionType(tc.ext)); err != nil {
+				t.Fatal(err)
+			}
+			wire := protopack.Message{
+				protopack.Tag{Number: tc.ext.Number(), Type: protopack.BytesType},
+				protopack.Bytes{0x80}, // truncated varint
+			}.Marshal()
+			if _, got := impl.Validate(mt, piface.UnmarshalInput{Buf: wire, Resolver: resolver}); got != tc.want {
+				t.Errorf("Validate(%x) = %v, want %v", wire, got, tc.want)
+			}
+		})
 	}
 }

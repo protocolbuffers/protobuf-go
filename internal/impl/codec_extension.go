@@ -5,6 +5,7 @@
 package impl
 
 import (
+	"reflect"
 	"sync"
 	"sync/atomic"
 
@@ -32,10 +33,10 @@ func getExtensionFieldInfo(xt protoreflect.ExtensionType) *extensionFieldInfo {
 	// extension types, constructed for the duration of a user request) to the
 	// heap forever, causing memory usage of the cache to grow unbounded.
 	// See discussion in https://github.com/golang/protobuf/issues/1521.
-	return makeExtensionFieldInfo(xt.TypeDescriptor())
+	return makeExtensionFieldInfo(xt.TypeDescriptor(), nil)
 }
 
-func makeExtensionFieldInfo(xd protoreflect.ExtensionDescriptor) *extensionFieldInfo {
+func makeExtensionFieldInfo(xd protoreflect.ExtensionDescriptor, goType reflect.Type) *extensionFieldInfo {
 	var wiretag uint64
 	if !xd.IsPacked() {
 		wiretag = protowire.EncodeTag(xd.Number(), wireTypes[xd.Kind()])
@@ -43,9 +44,10 @@ func makeExtensionFieldInfo(xd protoreflect.ExtensionDescriptor) *extensionField
 		wiretag = protowire.EncodeTag(xd.Number(), protowire.BytesType)
 	}
 	e := &extensionFieldInfo{
-		wiretag: wiretag,
-		tagsize: protowire.SizeVarint(wiretag),
-		funcs:   encoderFuncsForValue(xd),
+		wiretag:    wiretag,
+		tagsize:    protowire.SizeVarint(wiretag),
+		funcs:      encoderFuncsForValue(xd),
+		validation: newValidationInfo(xd, goType),
 	}
 	// Does the unmarshal function need a value passed to it?
 	// This is true for composite types, where we pass in a message, list, or map to fill in,

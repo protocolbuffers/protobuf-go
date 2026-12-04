@@ -68,22 +68,31 @@ func (mi *MessageInfo) lazyUnmarshal(p pointer, num protoreflect.FieldNumber) {
 	if !found && multipleEntries == nil {
 		panic(fmt.Sprintf("lazyUnmarshal: can't find field data for %v.%v", mi.Desc.FullName(), num))
 	}
+	opts := lazyUnmarshalOptions
+	opts.flags |= lazy.UnmarshalFlags()
 	// The actual pointer in the message can not be set until the whole struct is filled in, otherwise we will have races.
 	// Create another pointer and set it atomically, if we won the race and the pointer in the original message is still nil.
 	fp := pointerOfValue(reflect.New(f.ft))
+	var err error
 	if multipleEntries != nil {
 		for _, entry := range multipleEntries {
-			mi.unmarshalField(lazy.Buffer()[entry.Start:entry.End], fp, f, lazy, lazy.UnmarshalFlags())
+			if err = mi.unmarshalField(lazy.Buffer()[entry.Start:entry.End], fp, f, opts); err != nil {
+				break
+			}
 		}
 	} else {
-		mi.unmarshalField(lazy.Buffer()[start:end], fp, f, lazy, lazy.UnmarshalFlags())
+		err = mi.unmarshalField(lazy.Buffer()[start:end], fp, f, opts)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("lazyUnmarshal: decode failure for %v.%v: %v", mi.Desc.FullName(), num, err))
+	}
+	if fp.Elem().IsNil() {
+		panic(fmt.Sprintf("lazyUnmarshal: failed to decode field %v.%v", mi.Desc.FullName(), num))
 	}
 	p.Apply(f.offset).AtomicSetPointerIfNil(fp.Elem())
 }
 
-func (mi *MessageInfo) unmarshalField(b []byte, p pointer, f *coderFieldInfo, lazyInfo *protolazy.XXX_lazyUnmarshalInfo, flags piface.UnmarshalInputFlags) error {
-	opts := lazyUnmarshalOptions
-	opts.flags |= flags
+func (mi *MessageInfo) unmarshalField(b []byte, p pointer, f *coderFieldInfo, opts unmarshalOptions) error {
 	for len(b) > 0 {
 		// Parse the tag (field number and wire type).
 		var tag uint64
@@ -402,7 +411,7 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 			if *lazy == nil {
 				*lazy = &protolazy.XXX_lazyUnmarshalInfo{}
 			}
-			if err := mi.unmarshalField((*lazy).Buffer(), p.Apply(f.offset), f, *lazy, opts.flags); err != nil {
+			if err := mi.unmarshalField((*lazy).Buffer(), p.Apply(f.offset), f, opts); err != nil {
 				return out, err
 			}
 			presence.SetPresentUnatomic(f.presenceIndex, mi.presenceSize)
