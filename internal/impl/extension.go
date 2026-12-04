@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/runtime/protoiface"
@@ -35,10 +36,11 @@ type ExtensionInfo struct {
 	init uint32
 	mu   sync.Mutex
 
-	goType reflect.Type
-	desc   extensionTypeDescriptor
-	conv   Converter
-	info   *extensionFieldInfo // for fast-path method implementations
+	goType     reflect.Type
+	desc       extensionTypeDescriptor
+	extendedMI unsafe.Pointer // *MessageInfo (unsafe.Pointer for gccgo), cached by checkField
+	conv       Converter
+	info       *extensionFieldInfo // for fast-path method implementations
 
 	// ExtendedType is a typed nil-pointer to the parent message type that
 	// is being extended. It is possible for this to be unpopulated in v2
@@ -86,6 +88,7 @@ const (
 func InitExtensionInfo(xi *ExtensionInfo, xd protoreflect.ExtensionDescriptor, goType reflect.Type) {
 	xi.goType = goType
 	xi.desc = extensionTypeDescriptor{xd, xi}
+	xi.extendedMI = nil
 	xi.init = extensionInfoDescInit
 }
 
@@ -99,7 +102,11 @@ func (xi *ExtensionInfo) ValueOf(v any) protoreflect.Value {
 	return xi.lazyInit().PBValueOf(reflect.ValueOf(v))
 }
 func (xi *ExtensionInfo) InterfaceOf(v protoreflect.Value) any {
-	return xi.lazyInit().GoValueOf(v).Interface()
+	conv := xi.lazyInit()
+	if mc, ok := conv.(*messageConverter); ok {
+		return mc.interfaceOf(v)
+	}
+	return conv.GoValueOf(v).Interface()
 }
 func (xi *ExtensionInfo) IsValidValue(v protoreflect.Value) bool {
 	return xi.lazyInit().IsValidPB(v)
