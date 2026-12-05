@@ -23,6 +23,8 @@ import (
 	orderpb "google.golang.org/protobuf/internal/testprotos/order"
 	testpb "google.golang.org/protobuf/internal/testprotos/test"
 	test3pb "google.golang.org/protobuf/internal/testprotos/test3"
+	testopenpb "google.golang.org/protobuf/internal/testprotos/testeditions"
+	testopaquepb "google.golang.org/protobuf/internal/testprotos/testeditions/testeditions_opaque"
 )
 
 func TestEncode(t *testing.T) {
@@ -308,6 +310,48 @@ func ExampleMarshal() {
 
 	// Output: 125ns encoded into 2 bytes of Protobuf wire format:
 	// 10 7d
+}
+
+// presencePatterns select the singular fields to set, by declaration index.
+var presencePatterns = map[string]func(i int) bool{
+	"sparse":   func(i int) bool { return i%8 == 3 },
+	"first32":  func(i int) bool { return i < 32 },
+	"beyond64": func(i int) bool { return i >= 64 },
+}
+
+func fillSingular(m proto.Message, keep func(int) bool) proto.Message {
+	r := m.ProtoReflect()
+	for i, fds := 0, r.Descriptor().Fields(); i < fds.Len(); i++ {
+		if fd := fds.Get(i); !fd.IsList() && !fd.IsMap() && keep(i) {
+			r.Set(fd, r.NewField(fd))
+		}
+	}
+	return m
+}
+
+func TestMarshalPresenceMatchesOpen(t *testing.T) {
+	opts := proto.MarshalOptions{Deterministic: true}
+	for name, keep := range presencePatterns {
+		opaque := fillSingular(&testopaquepb.TestAllTypes{}, keep)
+		got, err1 := opts.Marshal(opaque)
+		want, err2 := opts.Marshal(fillSingular(&testopenpb.TestAllTypes{}, keep))
+		if err1 != nil || err2 != nil || len(want) == 0 || !bytes.Equal(got, want) || opts.Size(opaque) != len(got) {
+			t.Errorf("%s: Marshal(opaque) = %x, %v; want %x, %v", name, got, err1, want, err2)
+		}
+	}
+}
+
+func BenchmarkMarshalPresence(b *testing.B) {
+	for name, keep := range presencePatterns {
+		for _, m := range []proto.Message{fillSingular(&testopaquepb.TestAllTypes{}, keep), fillSingular(&testopenpb.TestAllTypes{}, keep)} {
+			b.Run(fmt.Sprintf("%T/%s", m, name), func(b *testing.B) {
+				var buf []byte
+				for b.Loop() {
+					buf, _ = proto.MarshalOptions{}.MarshalAppend(buf[:0], m)
+				}
+			})
+		}
+	}
 }
 
 // This example illustrates how to marshal (encode) many Protobuf messages into
