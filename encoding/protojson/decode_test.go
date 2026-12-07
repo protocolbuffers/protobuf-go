@@ -2979,3 +2979,19 @@ func TestUnmarshalInvalidEnumValueOptions(t *testing.T) {
 		t.Errorf("Unmarshal got nil error, want error for unknown enum name")
 	}
 }
+
+func TestUnmarshalDefaultRecursionLimit(t *testing.T) {
+	nestedStruct := func(depth int) []byte {
+		return []byte(strings.Repeat(`{"a":`, depth-1) + "{}" + strings.Repeat("}", depth-1))
+	}
+
+	if err := protojson.Unmarshal(nestedStruct(100), &structpb.Struct{}); err != nil {
+		t.Errorf("Unmarshal at default recursion limit (100) got unexpected error: %v", err)
+	}
+	if err := protojson.Unmarshal(nestedStruct(101), &structpb.Struct{}); err == nil || !strings.Contains(err.Error(), "exceeded max recursion depth") {
+		t.Errorf("Unmarshal above default recursion limit (101) got err = %v, want exceeded max recursion depth", err)
+	}
+	if err := (protojson.UnmarshalOptions{RecursionLimit: 101}).Unmarshal(nestedStruct(101), &structpb.Struct{}); err != nil {
+		t.Errorf("Unmarshal with explicit RecursionLimit 101 got unexpected error: %v", err)
+	}
+}
