@@ -26,7 +26,10 @@ func roundTripAndCompareProto(t *testing.T, wireBytes []byte, messages ...proto.
 	for _, msg := range messages {
 		src := msg.ProtoReflect().Type().New().Interface()
 
-		if err := proto.Unmarshal(wireBytes, src); err != nil {
+		// Bound below prototext.Unmarshal's default recursion limit of 100: a wire
+		// map entry omitting its message value uses 1 depth level in proto.Unmarshal
+		// but 2 in prototext.Unmarshal (entry + marshaled empty value).
+		if err := (proto.UnmarshalOptions{RecursionLimit: 99}).Unmarshal(wireBytes, src); err != nil {
 			// Ignoring invalid wire format since we want to test the prototext
 			// implementation, not the wireformat implementation.
 			return

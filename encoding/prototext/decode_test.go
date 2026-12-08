@@ -1903,3 +1903,19 @@ opt_nested_enum: 1
 		})
 	}
 }
+
+func TestUnmarshalDefaultRecursionLimit(t *testing.T) {
+	nested := func(depth int) []byte {
+		return []byte(strings.Repeat("opt_nested: {", depth-1) + `opt_string: "ok"` + strings.Repeat("}", depth-1))
+	}
+
+	if err := prototext.Unmarshal(nested(100), &pbeditions.Nested{}); err != nil {
+		t.Errorf("Unmarshal at default recursion limit (100) got unexpected error: %v", err)
+	}
+	if err := prototext.Unmarshal(nested(101), &pbeditions.Nested{}); err == nil || !strings.Contains(err.Error(), "exceeded maximum recursion depth") {
+		t.Errorf("Unmarshal above default recursion limit (101) got err = %v, want exceeded maximum recursion depth", err)
+	}
+	if err := (prototext.UnmarshalOptions{RecursionLimit: 101}).Unmarshal(nested(101), &pbeditions.Nested{}); err != nil {
+		t.Errorf("Unmarshal with explicit RecursionLimit 101 got unexpected error: %v", err)
+	}
+}
