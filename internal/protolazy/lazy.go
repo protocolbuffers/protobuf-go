@@ -27,8 +27,6 @@ type IndexEntry struct {
 }
 
 // XXX_lazyUnmarshalInfo has information about a particular lazily decoded message
-//
-// Deprecated: Do not use. This will be deleted in the near future.
 type XXX_lazyUnmarshalInfo struct {
 	// Index of fields and their positions in the protobuf for this
 	// message.  Make index be a pointer to a slice so it can be updated
