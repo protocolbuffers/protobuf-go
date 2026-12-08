@@ -27,6 +27,7 @@ import (
 
 	lazytestpb "google.golang.org/protobuf/internal/testprotos/lazy"
 	"google.golang.org/protobuf/internal/testprotos/messageset/messagesetpb"
+	mixedpb "google.golang.org/protobuf/internal/testprotos/mixed"
 	testpb "google.golang.org/protobuf/internal/testprotos/test"
 )
 
@@ -814,6 +815,102 @@ func TestDelimitedMessageSet(t *testing.T) {
 		rabbit := proto.GetExtension(got.Ms, lazytestpb.E_Rabbit_MessageSetExtension).(*lazytestpb.Rabbit)
 		if rabbit.GetName() != "Judy" {
 			t.Fatalf("Rabbit.Name = %q, want %q", rabbit.GetName(), "Judy")
+		}
+	})
+}
+
+func TestLazyPartialUnmarshal(t *testing.T) {
+	// Valid lazy field 1 (open: {optional_int32: 42}) followed by truncated tag 0x0a.
+	partialWire := []byte{0x0a, 0x02, 0x20, 0x2a, 0x0a}
+	// Out-of-order valid lazy fields (field 3 then field 1) followed by truncated tag 0x0a.
+	outOfOrderWire := []byte{0x1a, 0x02, 0x20, 0x07, 0x0a, 0x02, 0x20, 0x2a, 0x0a}
+
+	unmarshalPartial := func(t *testing.T, wire []byte) *mixedpb.OpaqueLazy {
+		t.Helper()
+		m := &mixedpb.OpaqueLazy{}
+		if err := proto.Unmarshal(wire, m); err == nil {
+			t.Fatal("proto.Unmarshal unexpectedly succeeded on truncated wire data")
+		}
+		return m
+	}
+
+	t.Run("Getter", func(t *testing.T) {
+		m := unmarshalPartial(t, partialWire)
+		if got := m.GetOpen().GetOptionalInt32(); got != 42 {
+			t.Fatalf("GetOpen().GetOptionalInt32() = %d, want 42", got)
+		}
+	})
+
+	t.Run("EmptyPrefixError", func(t *testing.T) {
+		m := unmarshalPartial(t, []byte{0x0a})
+		if m.HasOpen() || m.GetOpen() != nil {
+			t.Fatalf("expected unset open field after byte-0 error, got %v", m.GetOpen())
+		}
+		if err := (proto.UnmarshalOptions{Merge: true}).Unmarshal([]byte{0x0a, 0x02, 0x20, 0x07}, m); err != nil {
+			t.Fatalf("Merge after byte-0 error failed: %v", err)
+		}
+		if got := m.GetOpen().GetOptionalInt32(); got != 7 {
+			t.Fatalf("after Merge, GetOpen().GetOptionalInt32() = %d, want 7", got)
+		}
+	})
+
+	t.Run("OutOfOrderGetter", func(t *testing.T) {
+		m := unmarshalPartial(t, outOfOrderWire)
+		if got := m.GetOpen().GetOptionalInt32(); got != 42 {
+			t.Fatalf("GetOpen().GetOptionalInt32() = %d, want 42", got)
+		}
+		if got := m.GetOpaque().GetOptionalInt32(); got != 7 {
+			t.Fatalf("GetOpaque().GetOptionalInt32() = %d, want 7", got)
+		}
+	})
+
+	t.Run("Merge", func(t *testing.T) {
+		m := unmarshalPartial(t, partialWire)
+		valid := []byte{0x0a, 0x02, 0x20, 0x07}
+		if err := (proto.UnmarshalOptions{Merge: true}).Unmarshal(valid, m); err != nil {
+			t.Fatalf("Merge failed: %v", err)
+		}
+		if got := m.GetOpen().GetOptionalInt32(); got != 7 {
+			t.Fatalf("after Merge, GetOpen().GetOptionalInt32() = %d, want 7", got)
+		}
+	})
+
+	t.Run("ClearThenPartialMerge", func(t *testing.T) {
+		m := &mixedpb.OpaqueLazy{}
+		if err := proto.Unmarshal([]byte{0x0a, 0x02, 0x20, 0x2a}, m); err != nil {
+			t.Fatalf("initial Unmarshal failed: %v", err)
+		}
+		m.ClearOpen()
+		if err := (proto.UnmarshalOptions{Merge: true}).Unmarshal([]byte{0x1a, 0x02, 0x20, 0x07, 0x0a}, m); err == nil {
+			t.Fatal("partial Merge unexpectedly succeeded")
+		}
+		if got := m.GetOpaque().GetOptionalInt32(); got != 7 {
+			t.Fatalf("GetOpaque().GetOptionalInt32() = %d, want 7", got)
+		}
+	})
+
+	t.Run("Clone", func(t *testing.T) {
+		m := unmarshalPartial(t, partialWire)
+		cloned := proto.CloneOf(m)
+		if got := cloned.GetOpen().GetOptionalInt32(); got != 42 {
+			t.Fatalf("cloned.GetOpen().GetOptionalInt32() = %d, want 42", got)
+		}
+	})
+
+	t.Run("Marshal", func(t *testing.T) {
+		for _, det := range []bool{false, true} {
+			m := unmarshalPartial(t, partialWire)
+			gotBytes, err := (proto.MarshalOptions{Deterministic: det}).Marshal(m)
+			if err != nil {
+				t.Fatalf("Marshal(Deterministic=%v) failed: %v", det, err)
+			}
+			roundtripped := &mixedpb.OpaqueLazy{}
+			if err := proto.Unmarshal(gotBytes, roundtripped); err != nil {
+				t.Fatalf("Unmarshal(Marshal(Deterministic=%v)) failed: %v", det, err)
+			}
+			if got := roundtripped.GetOpen().GetOptionalInt32(); got != 42 {
+				t.Fatalf("roundtripped.GetOpen().GetOptionalInt32() = %d, want 42", got)
+			}
 		}
 	})
 }

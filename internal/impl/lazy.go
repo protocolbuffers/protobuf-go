@@ -188,6 +188,7 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 	var presence presence
 	var lazyIndex []protolazy.IndexEntry
 	var lastNum protowire.Number
+	var origBuf []byte
 	outOfOrder := false
 	lazyDecode := false
 	presence = p.Apply(mi.presenceOffset).PresenceInfo()
@@ -198,9 +199,9 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 			// Lazy unmarshaling doesn't merge, so only enable it when the
 			// message is empty (has no presence bitmap).
 			lazyDecode = true
-			if *lazy == nil {
-				*lazy = &protolazy.XXX_lazyUnmarshalInfo{}
-			}
+			// Allocate a fresh XXX_lazyUnmarshalInfo so we never reuse a stale
+			// index or mutate an info shared with another message.
+			*lazy = &protolazy.XXX_lazyUnmarshalInfo{}
 			(*lazy).SetUnmarshalFlags(opts.flags)
 			if !opts.AliasBuffer() {
 				// Make a copy of the buffer for lazy unmarshaling.
@@ -209,7 +210,7 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 				b = append([]byte{}, b...)
 				opts.flags |= piface.UnmarshalAliasBuffer
 			}
-			(*lazy).SetBuffer(b)
+			origBuf = b
 		}
 	}
 	// Track special handling of lazy fields.
@@ -224,8 +225,10 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 	)
 	var lazyFields map[*coderFieldInfo]lazyAction
 	var exts *map[int32]ExtensionField
+	var parseErr error
 	start := len(b)
 	pos := 0
+Loop:
 	for len(b) > 0 {
 		// Parse the tag (field number and wire type).
 		var tag uint64
@@ -239,13 +242,15 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 			var n int
 			tag, n = protowire.ConsumeVarint(b)
 			if n < 0 {
-				return out, errDecode
+				parseErr = errDecode
+				break Loop
 			}
 			b = b[n:]
 		}
 		var num protowire.Number
 		if n := tag >> 3; n < uint64(protowire.MinValidNumber) || n > uint64(protowire.MaxValidNumber) {
-			return out, errors.New("invalid field number")
+			parseErr = errors.New("invalid field number")
+			break Loop
 		} else {
 			num = protowire.Number(n)
 		}
@@ -253,10 +258,11 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 
 		if wtyp == protowire.EndGroupType {
 			if num != groupTag {
-				return out, errors.New("mismatching end group marker")
+				parseErr = errors.New("mismatching end group marker")
+				break Loop
 			}
 			groupTag = 0
-			break
+			break Loop
 		}
 
 		var f *coderFieldInfo
@@ -291,7 +297,8 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 						n = o.n
 						break Field
 					case ValidationInvalid:
-						return out, errors.New("invalid proto wire format")
+						parseErr = errors.New("invalid proto wire format")
+						break Loop
 					case ValidationWrongWireType:
 						break Field
 					case ValidationUnknown:
@@ -365,11 +372,13 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 		}
 		if err != nil {
 			if err != errUnknown {
-				return out, err
+				parseErr = err
+				break Loop
 			}
 			n = protowire.ConsumeFieldValue(num, wtyp, b)
 			if n < 0 {
-				return out, errDecode
+				parseErr = errDecode
+				break Loop
 			}
 			if !discardUnknown && !opts.DiscardUnknown() && mi.unknownOffset.IsValid() {
 				u := mi.mutableUnknownBytes(p)
@@ -398,21 +407,19 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 		pos = end
 		lastNum = num
 	}
-	if groupTag != 0 {
-		return out, errors.New("missing end group marker")
+	if parseErr == nil && groupTag != 0 {
+		parseErr = errors.New("missing end group marker")
 	}
-	if lazyFields != nil {
+	if parseErr == nil && lazyFields != nil {
 		// Some fields failed validation, and now need to be unmarshaled.
 		for f, action := range lazyFields {
 			if action != lazyUnmarshalLater {
 				continue
 			}
 			initialized = false
-			if *lazy == nil {
-				*lazy = &protolazy.XXX_lazyUnmarshalInfo{}
-			}
-			if err := mi.unmarshalField((*lazy).Buffer(), p.Apply(f.offset), f, opts); err != nil {
-				return out, err
+			if err := mi.unmarshalField(origBuf, p.Apply(f.offset), f, opts); err != nil {
+				parseErr = err
+				break
 			}
 			presence.SetPresentUnatomic(f.presenceIndex, mi.presenceSize)
 		}
@@ -425,11 +432,15 @@ func (mi *MessageInfo) unmarshalPointerLazy(b []byte, p pointer, groupTag protow
 						lazyIndex[i].Start < lazyIndex[j].Start)
 			})
 		}
-		if *lazy == nil {
-			*lazy = &protolazy.XXX_lazyUnmarshalInfo{}
+		if parseErr != nil && len(lazyIndex) == 0 {
+			(*lazy).Protobuf = nil
+		} else {
+			(*lazy).Protobuf = origBuf[:pos]
 		}
-
 		(*lazy).SetIndex(lazyIndex)
+	}
+	if parseErr != nil {
+		return out, parseErr
 	}
 	if mi.numRequiredFields > 0 && bits.OnesCount64(requiredMask) != int(mi.numRequiredFields) {
 		initialized = false
