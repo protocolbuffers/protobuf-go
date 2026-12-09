@@ -17,7 +17,7 @@ import (
 )
 
 var errDecode = errors.New("cannot parse invalid wire-format data")
-var errRecursionDepth = errors.New("exceeded maximum recursion depth")
+var errRecursionDepth = errors.ErrRecursionDepth
 
 type unmarshalOptions struct {
 	flags    protoiface.UnmarshalInputFlags
@@ -29,6 +29,12 @@ type unmarshalOptions struct {
 }
 
 func (o unmarshalOptions) Options() proto.UnmarshalOptions {
+	depth := o.depth
+	if depth <= 0 {
+		// RecursionLimit == 0 means "use default" in proto.UnmarshalOptions.
+		// Use a negative value to signal that the recursion limit is exhausted.
+		depth = -1
+	}
 	return proto.UnmarshalOptions{
 		Merge:          true,
 		AllowPartial:   true,
@@ -36,6 +42,7 @@ func (o unmarshalOptions) Options() proto.UnmarshalOptions {
 		Resolver:       o.resolver,
 
 		NoLazyDecoding: o.NoLazyDecoding(),
+		RecursionLimit: depth,
 	}
 }
 

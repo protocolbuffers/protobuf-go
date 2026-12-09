@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	legacypb "google.golang.org/protobuf/internal/testprotos/legacy"
 	testpb "google.golang.org/protobuf/internal/testprotos/test"
 	test3pb "google.golang.org/protobuf/internal/testprotos/test3"
 	testeditionspb "google.golang.org/protobuf/internal/testprotos/testeditions"
@@ -253,6 +254,59 @@ func unknown(raw protoreflect.RawFields) buildOpt {
 func extend(desc protoreflect.ExtensionType, value any) buildOpt {
 	return func(m proto.Message) {
 		proto.SetExtension(m, desc, value)
+	}
+}
+
+func TestDecodeRecursionLimit(t *testing.T) {
+	wantErr := (proto.UnmarshalOptions{RecursionLimit: -1}).Unmarshal(nil, &testpb.TestAllTypes{})
+	if !errors.Is(wantErr, proto.Error) {
+		t.Fatalf("Unmarshal(RecursionLimit=-1) = %v, want proto.Error", wantErr)
+	}
+	leaf := protopack.Message{protopack.Tag{Number: 101, Type: protopack.VarintType}, protopack.Varint(1)}
+	// nest wraps m in length-delimited fields, outermost first.
+	nest := func(m protopack.Message, nums ...protopack.Number) protopack.Message {
+		for i := len(nums) - 1; i >= 0; i-- {
+			m = protopack.Message{protopack.Tag{Number: nums[i], Type: protopack.BytesType}, protopack.LengthPrefix(m)}
+		}
+		return m
+	}
+	group := func(num protopack.Number, m protopack.Message) protopack.Message {
+		return protopack.Message{protopack.Tag{Number: num, Type: protopack.StartGroupType}, m, protopack.Tag{Number: num, Type: protopack.EndGroupType}}
+	}
+	mapEntry := protopack.Message{protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(1), nest(leaf, 2, 4)}
+
+	// Each wire message nests exactly depth levels of messages.
+	tests := []struct {
+		name  string
+		m     proto.Message
+		depth int
+		wire  protopack.Message
+	}{
+		// Legacy messages are decoded through opts.Options().UnmarshalState.
+		{"legacy/message", &legacypb.Legacy{}, 4, nest(leaf, 1, 116, 4)},
+		{"legacy/group", &legacypb.Legacy{}, 4, nest(group(1, nest(leaf, 4)), 1)},
+		{"legacy/repeated_message", &legacypb.Legacy{}, 4, nest(leaf, 1, 516, 4)},
+		{"legacy/repeated_group", &legacypb.Legacy{}, 3, nest(group(520, nil), 1)},
+		{"legacy/map", &legacypb.Legacy{}, 5, nest(mapEntry, 1, 616)},
+		{"legacy/oneof", &legacypb.Legacy{}, 4, nest(leaf, 1, 716, 4)},
+		// Eagerly decoded extensions.
+		{"extension/message", &testpb.TestAllExtensions{}, 3, nest(leaf, 18, 2)},
+		{"extension/repeated_message", &testpb.TestAllExtensions{}, 3, nest(leaf, 48, 2)},
+		{"extension/group", &testpb.TestAllExtensions{}, 4, group(16, nest(leaf, 1000, 2))},
+		{"extension/repeated_group", &testpb.TestAllExtensions{}, 4, group(46, nest(leaf, 1001, 2))},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := tc.wire.Marshal()
+			opts := proto.UnmarshalOptions{AllowPartial: true, NoLazyDecoding: true, RecursionLimit: tc.depth}
+			if err := opts.Unmarshal(wire, tc.m); err != nil {
+				t.Errorf("Unmarshal(RecursionLimit=%d) = %v, want nil", tc.depth, err)
+			}
+			opts.RecursionLimit--
+			if err := opts.Unmarshal(wire, tc.m); !errors.Is(err, wantErr) {
+				t.Errorf("Unmarshal(RecursionLimit=%d) = %v, want %v", opts.RecursionLimit, err, wantErr)
+			}
+		})
 	}
 }
 

@@ -84,6 +84,14 @@ func TestLegacyUnmarshalMethod(t *testing.T) {
 	}
 }
 
+func TestLegacyUnmarshalMethodRecursionLimit(t *testing.T) {
+	sm := &selfMarshaler{}
+	m := impl.Export{}.MessageOf(sm).Interface()
+	if err := (proto.UnmarshalOptions{RecursionLimit: -1}).Unmarshal([]byte("unmarshal"), m); err == nil || sm.bytes != nil {
+		t.Fatalf("Unmarshal(RecursionLimit=-1) = %v (Unmarshal method called: %v), want error without calling Unmarshal method", err, sm.bytes != nil)
+	}
+}
+
 type descPanicSelfMarshaler struct{}
 
 const descPanicSelfMarshalerBytes = "bytes"

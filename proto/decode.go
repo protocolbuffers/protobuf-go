@@ -94,6 +94,9 @@ func (o UnmarshalOptions) unmarshal(b []byte, m protoreflect.Message) (out proto
 	if !o.Merge {
 		Reset(m.Interface())
 	}
+	if o.RecursionLimit <= 0 {
+		return out, errRecursionDepth
+	}
 	allowPartial := o.AllowPartial
 	o.Merge = true
 	o.AllowPartial = true
@@ -121,9 +124,7 @@ func (o UnmarshalOptions) unmarshal(b []byte, m protoreflect.Message) (out proto
 
 		out, err = methods.Unmarshal(in)
 	} else {
-		if o.RecursionLimit--; o.RecursionLimit < 0 {
-			return out, errRecursionDepth
-		}
+		o.RecursionLimit--
 		err = o.unmarshalMessageSlow(b, m)
 	}
 	if err != nil {
@@ -310,4 +311,4 @@ var errUnknown = errors.New("BUG: internal error (unknown)")
 
 var errDecode = errors.New("cannot parse invalid wire-format data")
 
-var errRecursionDepth = errors.New("exceeded maximum recursion depth")
+var errRecursionDepth = errors.ErrRecursionDepth

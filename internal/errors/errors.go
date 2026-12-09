@@ -15,6 +15,9 @@ import (
 // Error is a sentinel matching all errors produced by this package.
 var Error = errors.New("protobuf error")
 
+// ErrRecursionDepth is returned when a message exceeds the maximum recursion depth.
+var ErrRecursionDepth = New("exceeded maximum recursion depth")
+
 // New formats a string according to the format specifier and arguments and
 // returns an error that has a "proto" prefix.
 func New(f string, x ...any) error {
