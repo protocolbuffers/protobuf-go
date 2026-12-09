@@ -264,11 +264,22 @@ func (o FileOptions) New(fd *descriptorpb.FileDescriptorProto, r Resolver) (prot
 type importSet map[string]bool
 
 func (is importSet) importPublic(imps protoreflect.FileImports) {
-	for i := 0; i < imps.Len(); i++ {
-		if imp := imps.Get(i); imp.IsPublic {
-			is[imp.Path()] = true
-			is.importPublic(imp.Imports())
+	var stack []protoreflect.FileImports
+	for {
+		for i := 0; i < imps.Len(); i++ {
+			imp := imps.Get(i)
+			if imp.IsPublic && !is[imp.Path()] {
+				is[imp.Path()] = true
+				if sub := imp.Imports(); sub.Len() > 0 {
+					stack = append(stack, sub)
+				}
+			}
 		}
+		if len(stack) == 0 {
+			return
+		}
+		imps = stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
 	}
 }
 
@@ -293,25 +304,40 @@ func (o FileOptions) NewFiles(fds *descriptorpb.FileDescriptorSet) (*protoregist
 	return r, nil
 }
 func (o FileOptions) addFileDeps(r *protoregistry.Files, fd *descriptorpb.FileDescriptorProto, files map[string]*descriptorpb.FileDescriptorProto) error {
+	type frame struct {
+		fd      *descriptorpb.FileDescriptorProto
+		nextDep int
+	}
 	// Set the entry to nil while descending into a file's dependencies to detect cycles.
 	files[fd.GetName()] = nil
-	for _, dep := range fd.Dependency {
-		depfd, ok := files[dep]
-		if depfd == nil {
-			if ok {
-				return errors.New("import cycle in file: %q", dep)
+	stack := []frame{{fd: fd}}
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		if top.nextDep < len(top.fd.Dependency) {
+			dep := top.fd.Dependency[top.nextDep]
+			top.nextDep++
+			depfd, ok := files[dep]
+			if depfd == nil {
+				if ok {
+					return errors.New("import cycle in file: %q", dep)
+				}
+				continue
 			}
+			files[dep] = nil
+			stack = append(stack, frame{fd: depfd})
 			continue
 		}
-		if err := o.addFileDeps(r, depfd, files); err != nil {
+		// Delete the entry once dependencies are processed.
+		cur := top.fd
+		stack = stack[:len(stack)-1]
+		delete(files, cur.GetName())
+		f, err := o.New(cur, r)
+		if err != nil {
+			return err
+		}
+		if err := r.RegisterFile(f); err != nil {
 			return err
 		}
 	}
-	// Delete the entry once dependencies are processed.
-	delete(files, fd.GetName())
-	f, err := o.New(fd, r)
-	if err != nil {
-		return err
-	}
-	return r.RegisterFile(f)
+	return nil
 }

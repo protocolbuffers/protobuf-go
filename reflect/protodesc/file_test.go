@@ -6,6 +6,7 @@ package protodesc
 
 import (
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -1387,5 +1388,157 @@ func TestPackageNameLimits(t *testing.T) {
 	}
 	if _, err := NewFile(makeFile("deep.proto", dottedPkg(65)), nil); err == nil || !strings.Contains(err.Error(), "64") {
 		t.Fatalf("NewFile(65 periods) got err=%v, want error mentioning 64", err)
+	}
+}
+
+func TestNewFilesPublicDependencyDiamond(t *testing.T) {
+	const layers = 35
+	fds := &descriptorpb.FileDescriptorSet{
+		File: []*descriptorpb.FileDescriptorProto{
+			mustParseFile(`syntax:"proto3" name:"leaf.proto" package:"leaf" message_type:[{name:"Leaf"}]`),
+			mustParseFile(`syntax:"proto3" name:"a0.proto" dependency:"leaf.proto" public_dependency:0`),
+			mustParseFile(`syntax:"proto3" name:"b0.proto" dependency:"leaf.proto" public_dependency:0`),
+		},
+	}
+	for i := 1; i < layers; i++ {
+		deps := []string{fmt.Sprintf("a%d.proto", i-1), fmt.Sprintf("b%d.proto", i-1)}
+		for _, prefix := range []string{"a", "b"} {
+			fds.File = append(fds.File, &descriptorpb.FileDescriptorProto{
+				Syntax:           proto.String("proto3"),
+				Name:             proto.String(fmt.Sprintf("%s%d.proto", prefix, i)),
+				Dependency:       deps,
+				PublicDependency: []int32{0, 1},
+			})
+		}
+	}
+	fds.File = append(fds.File, mustParseFile(fmt.Sprintf(
+		`syntax:"proto3" name:"root.proto" dependency:"a%d.proto" message_type:[{name:"Root" field:[{name:"leaf" number:1 label:LABEL_OPTIONAL type:TYPE_MESSAGE type_name:".leaf.Leaf"}]}]`,
+		layers-1,
+	)))
+
+	files, err := NewFiles(fds)
+	if err != nil {
+		t.Fatalf("NewFiles(layers=%d) = %v, want nil", layers, err)
+	}
+	rootDesc, err := files.FindDescriptorByName("Root")
+	if err != nil {
+		t.Fatalf("FindDescriptorByName(%q) = %v, want nil", "Root", err)
+	}
+	gotMsg := rootDesc.(protoreflect.MessageDescriptor).Fields().ByName("leaf").Message().FullName()
+	if want := protoreflect.FullName("leaf.Leaf"); gotMsg != want {
+		t.Errorf("Root.leaf message = %q, want %q", gotMsg, want)
+	}
+}
+
+type stubFileDesc struct {
+	protoreflect.FileDescriptor
+	imports filedesc.FileImports
+}
+
+func (f *stubFileDesc) Imports() protoreflect.FileImports { return &f.imports }
+
+type mapFileResolver map[string]protoreflect.FileDescriptor
+
+func (r mapFileResolver) FindFileByPath(path string) (protoreflect.FileDescriptor, error) {
+	if fd, ok := r[path]; ok {
+		return fd, nil
+	}
+	return nil, protoregistry.NotFound
+}
+
+func (r mapFileResolver) FindDescriptorByName(name protoreflect.FullName) (protoreflect.Descriptor, error) {
+	for _, fd := range r {
+		if md := fd.Messages().ByName(name.Name()); md != nil && md.FullName() == name {
+			return md, nil
+		}
+	}
+	return nil, protoregistry.NotFound
+}
+
+func TestNewFileCyclicPublicImport(t *testing.T) {
+	baseA, err := NewFile(mustParseFile(`syntax:"proto3" name:"a.proto"`), nil)
+	if err != nil {
+		t.Fatalf("NewFile(a.proto) = %v, want nil", err)
+	}
+	baseB, err := NewFile(mustParseFile(`syntax:"proto3" name:"b.proto" message_type:[{name:"B"}]`), nil)
+	if err != nil {
+		t.Fatalf("NewFile(b.proto) = %v, want nil", err)
+	}
+	a := &stubFileDesc{FileDescriptor: baseA}
+	b := &stubFileDesc{FileDescriptor: baseB}
+	a.imports = filedesc.FileImports{{FileDescriptor: b, IsPublic: true}}
+	b.imports = filedesc.FileImports{{FileDescriptor: a, IsPublic: true}}
+
+	rootFD := mustParseFile(`syntax:"proto3" name:"root.proto" dependency:"a.proto" message_type:[{name:"Root" field:[{name:"b" number:1 label:LABEL_OPTIONAL type:TYPE_MESSAGE type_name:".B"}]}]`)
+	got, err := NewFile(rootFD, mapFileResolver{"a.proto": a, "b.proto": b})
+	if err != nil {
+		t.Fatalf("NewFile(root.proto) = %v, want nil", err)
+	}
+	gotMsg := got.Messages().ByName("Root").Fields().ByName("b").Message().FullName()
+	if want := protoreflect.FullName("B"); gotMsg != want {
+		t.Errorf("Root.b message = %q, want %q", gotMsg, want)
+	}
+}
+
+func TestNewFileDeepPublicImportChain(t *testing.T) {
+	// Keep this test non-parallel: debug.SetMaxStack is process-global.
+	defer debug.SetMaxStack(debug.SetMaxStack(1 << 20))
+
+	leaf, err := NewFile(mustParseFile(`syntax:"proto3" name:"leaf.proto" package:"leaf" message_type:[{name:"Leaf"}]`), nil)
+	if err != nil {
+		t.Fatalf("NewFile(leaf.proto) = %v, want nil", err)
+	}
+	const chainLen = 15000
+	cur := leaf
+	for i := 0; i < chainLen; i++ {
+		cur = &stubFileDesc{
+			FileDescriptor: filedesc.PlaceholderFile(fmt.Sprintf("p%d.proto", i)),
+			imports:        filedesc.FileImports{{FileDescriptor: cur, IsPublic: true}},
+		}
+	}
+	rootFD := mustParseFile(fmt.Sprintf(
+		`syntax:"proto3" name:"root.proto" dependency:%q message_type:[{name:"Root" field:[{name:"leaf" number:1 label:LABEL_OPTIONAL type:TYPE_MESSAGE type_name:".leaf.Leaf"}]}]`,
+		cur.Path(),
+	))
+	got, err := NewFile(rootFD, mapFileResolver{"leaf.proto": leaf, cur.Path(): cur})
+	if err != nil {
+		t.Fatalf("NewFile(chainLen=%d) = %v, want nil", chainLen, err)
+	}
+	gotMsg := got.Messages().ByName("Root").Fields().ByName("leaf").Message().FullName()
+	if want := protoreflect.FullName("leaf.Leaf"); gotMsg != want {
+		t.Errorf("Root.leaf message = %q, want %q", gotMsg, want)
+	}
+}
+
+func TestNewFilesDeepImportChain(t *testing.T) {
+	// Keep this test non-parallel: debug.SetMaxStack is process-global.
+	defer debug.SetMaxStack(debug.SetMaxStack(1 << 20))
+
+	const chainLen = 15000
+	fds := &descriptorpb.FileDescriptorSet{
+		File: make([]*descriptorpb.FileDescriptorProto, chainLen),
+	}
+	for i := 0; i < chainLen; i++ {
+		fd := &descriptorpb.FileDescriptorProto{
+			Syntax: proto.String("proto3"),
+			Name:   proto.String(fmt.Sprintf("f%d.proto", i)),
+		}
+		if i > 0 {
+			fd.Dependency = []string{fmt.Sprintf("f%d.proto", i-1)}
+		}
+		fds.File[i] = fd
+	}
+	files, err := NewFiles(fds)
+	if err != nil {
+		t.Fatalf("NewFiles(chainLen=%d) = %v, want nil", chainLen, err)
+	}
+	if got := files.NumFiles(); got != chainLen {
+		t.Errorf("files.NumFiles() = %d, want %d", got, chainLen)
+	}
+
+	// Closing the chain into a cycle exercises full chain depth regardless of map order.
+	fds.File[0].Dependency = []string{fmt.Sprintf("f%d.proto", chainLen-1)}
+	if _, err := NewFiles(fds); err == nil || !strings.Contains(err.Error(), "import cycle") {
+		t.Errorf("NewFiles(cyclic chainLen=%d) = %v, want import cycle error", chainLen, err)
 	}
 }
