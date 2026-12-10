@@ -405,6 +405,50 @@ func TestTransformAnyWireDepthLimit(t *testing.T) {
 	}
 }
 
+func TestTransformAnyRecursionLimitCountsOuterMessages(t *testing.T) {
+	// Outer OptAny field consumes 1 level of the shared recursion budget.
+	atLimit := &textpb.KnownTypes{OptAny: nestedAny(t, defaultRecursionLimit-1)}
+	m := newTransformer().transformMessage(atLimit.ProtoReflect())["opt_any"].(Message)
+	for i := 0; i < defaultRecursionLimit-1; i++ {
+		next, ok := m["value"].(Message)
+		if !ok {
+			t.Fatalf("at limit: value at depth %d has type %T, want Message", i, m["value"])
+		}
+		m = next
+	}
+	if got := m["optional_int32"]; got != int32(42) {
+		t.Errorf("at limit: leaf optional_int32 = %v, want 42", got)
+	}
+
+	overLimit := &textpb.KnownTypes{OptAny: nestedAny(t, defaultRecursionLimit)}
+	m = newTransformer().transformMessage(overLimit.ProtoReflect())["opt_any"].(Message)
+	for i := 0; i < defaultRecursionLimit-1; i++ {
+		next, ok := m["value"].(Message)
+		if !ok {
+			t.Fatalf("over limit: value at depth %d has type %T, want Message", i, m["value"])
+		}
+		m = next
+	}
+	if _, ok := m["value"].([]byte); !ok {
+		t.Errorf("over limit: value at depth %d has type %T, want []byte", defaultRecursionLimit-1, m["value"])
+	}
+
+	// Deep non-Any in-memory messages remain unaffected once budget reaches 0.
+	deep := &testpb.TestAllTypes{OptionalInt32: proto.Int32(42)}
+	for i := 0; i < defaultRecursionLimit/2+5; i++ {
+		deep = &testpb.TestAllTypes{
+			OptionalNestedMessage: &testpb.TestAllTypes_NestedMessage{Corecursive: deep},
+		}
+	}
+	cur := newTransformer().transformMessage(deep.ProtoReflect())
+	for i := 0; i < defaultRecursionLimit/2+5; i++ {
+		cur = cur["optional_nested_message"].(Message)["corecursive"].(Message)
+	}
+	if got := cur["optional_int32"]; got != int32(42) {
+		t.Errorf("deep non-Any: leaf optional_int32 = %v, want 42", got)
+	}
+}
+
 func enumOf(e protoreflect.Enum) Enum {
 	return Enum{e.Number(), e.Descriptor()}
 }

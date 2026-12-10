@@ -160,8 +160,8 @@ func (m Message) String() string {
 	}
 }
 
-// defaultRecursionLimit is the maximum nesting depth for expanding
-// google.protobuf.Any payloads.
+// defaultRecursionLimit is the maximum total nesting depth from the root
+// message at which google.protobuf.Any payloads are expanded.
 const defaultRecursionLimit = 100
 
 type transformer struct {
@@ -261,10 +261,10 @@ func isMessageType(t reflect.Type) bool {
 }
 
 func (xf *transformer) transformMessage(m protoreflect.Message) Message {
-	return xf.transformMessageDepth(m, 0, false)
+	return xf.transformMessageDepth(m, defaultRecursionLimit)
 }
 
-func (xf *transformer) transformMessageDepth(m protoreflect.Message, budget int, inExpansion bool) Message {
+func (xf *transformer) transformMessageDepth(m protoreflect.Message, budget int) Message {
 	mx := Message{}
 	mt := messageMeta{m: m.Interface(), md: m.Descriptor(), xds: make(map[string]protoreflect.FieldDescriptor)}
 
@@ -276,11 +276,11 @@ func (xf *transformer) transformMessageDepth(m protoreflect.Message, budget int,
 		}
 		switch {
 		case fd.IsList():
-			mx[s] = xf.transformList(fd, v.List(), budget, inExpansion)
+			mx[s] = xf.transformList(fd, v.List(), budget)
 		case fd.IsMap():
-			mx[s] = xf.transformMap(fd, v.Map(), budget, inExpansion)
+			mx[s] = xf.transformMap(fd, v.Map(), budget)
 		default:
-			mx[s] = xf.transformSingular(fd, v, budget, inExpansion)
+			mx[s] = xf.transformSingular(fd, v, budget)
 		}
 		return true
 	})
@@ -301,25 +301,19 @@ func (xf *transformer) transformMessageDepth(m protoreflect.Message, budget int,
 		b = b[n:]
 	}
 
-	// Expand Any messages up to defaultRecursionLimit levels deep.
-	if mt.md.FullName() == genid.Any_message_fullname {
-		nextBudget := budget
-		if !inExpansion {
-			nextBudget = defaultRecursionLimit
-		}
-		if nextBudget > 0 {
-			s, _ := mx[string(genid.Any_TypeUrl_field_name)].(string)
-			b, _ := mx[string(genid.Any_Value_field_name)].([]byte)
-			mt, err := xf.resolver.FindMessageByURL(s)
-			if mt != nil && err == nil {
-				m2 := mt.New()
-				err := proto.UnmarshalOptions{
-					AllowPartial:   true,
-					RecursionLimit: nextBudget,
-				}.Unmarshal(b, m2.Interface())
-				if err == nil {
-					mx[string(genid.Any_Value_field_name)] = xf.transformMessageDepth(m2, nextBudget-1, true)
-				}
+	// Expand Any messages while recursion budget remains.
+	if mt.md.FullName() == genid.Any_message_fullname && budget > 0 {
+		s, _ := mx[string(genid.Any_TypeUrl_field_name)].(string)
+		b, _ := mx[string(genid.Any_Value_field_name)].([]byte)
+		mt, err := xf.resolver.FindMessageByURL(s)
+		if mt != nil && err == nil {
+			m2 := mt.New()
+			err := proto.UnmarshalOptions{
+				AllowPartial:   true,
+				RecursionLimit: budget,
+			}.Unmarshal(b, m2.Interface())
+			if err == nil {
+				mx[string(genid.Any_Value_field_name)] = xf.transformMessageDepth(m2, budget-1)
 			}
 		}
 	}
@@ -328,40 +322,40 @@ func (xf *transformer) transformMessageDepth(m protoreflect.Message, budget int,
 	return mx
 }
 
-func (xf *transformer) transformList(fd protoreflect.FieldDescriptor, lv protoreflect.List, budget int, inExpansion bool) any {
+func (xf *transformer) transformList(fd protoreflect.FieldDescriptor, lv protoreflect.List, budget int) any {
 	t := protoKindToGoType(fd.Kind())
 	rv := reflect.MakeSlice(reflect.SliceOf(t), lv.Len(), lv.Len())
 	for i := 0; i < lv.Len(); i++ {
-		v := reflect.ValueOf(xf.transformSingular(fd, lv.Get(i), budget, inExpansion))
+		v := reflect.ValueOf(xf.transformSingular(fd, lv.Get(i), budget))
 		rv.Index(i).Set(v)
 	}
 	return rv.Interface()
 }
 
-func (xf *transformer) transformMap(fd protoreflect.FieldDescriptor, mv protoreflect.Map, budget int, inExpansion bool) any {
+func (xf *transformer) transformMap(fd protoreflect.FieldDescriptor, mv protoreflect.Map, budget int) any {
 	kfd := fd.MapKey()
 	vfd := fd.MapValue()
 	kt := protoKindToGoType(kfd.Kind())
 	vt := protoKindToGoType(vfd.Kind())
 	rv := reflect.MakeMapWithSize(reflect.MapOf(kt, vt), mv.Len())
 	mv.Range(func(k protoreflect.MapKey, v protoreflect.Value) bool {
-		kv := reflect.ValueOf(xf.transformSingular(kfd, k.Value(), budget, inExpansion))
-		vv := reflect.ValueOf(xf.transformSingular(vfd, v, budget, inExpansion))
+		kv := reflect.ValueOf(xf.transformSingular(kfd, k.Value(), budget))
+		vv := reflect.ValueOf(xf.transformSingular(vfd, v, budget))
 		rv.SetMapIndex(kv, vv)
 		return true
 	})
 	return rv.Interface()
 }
 
-func (xf *transformer) transformSingular(fd protoreflect.FieldDescriptor, v protoreflect.Value, budget int, inExpansion bool) any {
+func (xf *transformer) transformSingular(fd protoreflect.FieldDescriptor, v protoreflect.Value, budget int) any {
 	switch fd.Kind() {
 	case protoreflect.EnumKind:
 		return Enum{num: v.Enum(), ed: fd.Enum()}
 	case protoreflect.MessageKind, protoreflect.GroupKind:
-		if inExpansion {
+		if budget > 0 {
 			budget--
 		}
-		return xf.transformMessageDepth(v.Message(), budget, inExpansion)
+		return xf.transformMessageDepth(v.Message(), budget)
 	case protoreflect.BytesKind:
 		// The protoreflect API does not specify whether an empty bytes is
 		// guaranteed to be nil or not. Always return non-nil bytes to avoid
