@@ -339,3 +339,29 @@ func TestFormatDeepNonAnyUnaffected(t *testing.T) {
 		t.Errorf("Format(nestedMessage(55)) = %q, want substring %q", got, "optional_int32:42")
 	}
 }
+
+func TestFormatAnyRecursionLimitCountsOuterMessages(t *testing.T) {
+	leaf := &testpb.TestAllTypes{OptionalInt32: proto.Int32(42)}
+	// Outer OptAny field consumes 1 level of the 100-level shared recursion budget.
+	gotAtLimit := msgfmt.Format(&textpb.KnownTypes{OptAny: nestedAny(t, 99, leaf)})
+	if !strings.Contains(gotAtLimit, "optional_int32:42") || strings.Contains(gotAtLimit, "type_url:") {
+		t.Errorf("Format(KnownTypes{nestedAny(99)}) = %q, want fully expanded leaf without raw type_url", gotAtLimit)
+	}
+	gotOverLimit := msgfmt.Format(&textpb.KnownTypes{OptAny: nestedAny(t, 100, leaf)})
+	if !strings.Contains(gotOverLimit, `type_url:"type.googleapis.com/goproto.proto.test.TestAllTypes"`) || strings.Contains(gotOverLimit, "optional_int32:42") {
+		t.Errorf("Format(KnownTypes{nestedAny(100)}) = %q, want raw Any fallback at limit", gotOverLimit)
+	}
+}
+
+func TestFormatValueAnyRecursionLimit(t *testing.T) {
+	leaf := &testpb.TestAllTypes{OptionalInt32: proto.Int32(42)}
+	atLimit := (&textpb.KnownTypes{OptAny: nestedAny(t, 100, leaf)}).ProtoReflect()
+	fd := atLimit.Descriptor().Fields().ByName("opt_any")
+	if got := msgfmt.FormatValue(atLimit.Get(fd), fd); !strings.Contains(got, "optional_int32:42") || strings.Contains(got, "type_url:") {
+		t.Errorf("FormatValue(nestedAny(100)) = %q, want fully expanded leaf without raw type_url", got)
+	}
+	overLimit := (&textpb.KnownTypes{OptAny: nestedAny(t, 101, leaf)}).ProtoReflect()
+	if got := msgfmt.FormatValue(overLimit.Get(fd), fd); !strings.Contains(got, `type_url:"type.googleapis.com/goproto.proto.test.TestAllTypes"`) || strings.Contains(got, "optional_int32:42") {
+		t.Errorf("FormatValue(nestedAny(101)) = %q, want raw Any fallback at limit", got)
+	}
+}
