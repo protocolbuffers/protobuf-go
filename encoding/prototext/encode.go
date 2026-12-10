@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	defaultIndent            = "  "
-	defaultAnyRecursionLimit = 100
+	defaultIndent                = "  "
+	defaultMarshalRecursionLimit = 100
 )
 
 // Format formats the message as a multiline string.
@@ -141,7 +141,7 @@ func (o MarshalOptions) marshal(b []byte, m proto.Message) ([]byte, error) {
 		return b, nil
 	}
 
-	enc := encoder{Encoder: internalEnc, opts: o}
+	enc := encoder{Encoder: internalEnc, opts: o, recursionLimit: defaultMarshalRecursionLimit}
 	err = enc.marshalMessage(m.ProtoReflect(), false)
 	if err != nil {
 		return nil, err
@@ -158,9 +158,8 @@ func (o MarshalOptions) marshal(b []byte, m proto.Message) ([]byte, error) {
 
 type encoder struct {
 	*text.Encoder
-	opts              MarshalOptions
-	anyRecursionLimit int
-	inAnyExpansion    bool
+	opts           MarshalOptions
+	recursionLimit int
 }
 
 // marshalMessage marshals the given protoreflect.Message.
@@ -182,8 +181,8 @@ func (e encoder) marshalMessage(m protoreflect.Message, inclDelims bool) error {
 		}
 		// If unable to expand, continue on to marshal Any as a regular message.
 	}
-	if e.inAnyExpansion {
-		e.anyRecursionLimit--
+	if e.recursionLimit > 0 {
+		e.recursionLimit--
 	}
 
 	// Marshal fields.
@@ -288,6 +287,10 @@ func (e encoder) marshalList(name string, list protoreflect.List, fd protoreflec
 
 // marshalMap marshals the given protoreflect.Map as multiple name-value fields.
 func (e encoder) marshalMap(name string, mmap protoreflect.Map, fd protoreflect.FieldDescriptor) error {
+	// Map entries serialize as synthetic messages; match unmarshalMap.
+	if e.recursionLimit > 0 {
+		e.recursionLimit--
+	}
 	var err error
 	order.RangeEntries(mmap, order.GenericKeyOrder, func(key protoreflect.MapKey, val protoreflect.Value) bool {
 		e.WriteName(name)
@@ -354,11 +357,7 @@ func (e encoder) marshalUnknown(b []byte) {
 // marshalAny marshals the given google.protobuf.Any message in expanded form.
 // It returns true if it was able to marshal, else false.
 func (e encoder) marshalAny(any protoreflect.Message) bool {
-	if !e.inAnyExpansion {
-		e.inAnyExpansion = true
-		e.anyRecursionLimit = defaultAnyRecursionLimit
-	}
-	if e.anyRecursionLimit <= 0 {
+	if e.recursionLimit <= 0 {
 		return false
 	}
 
@@ -378,7 +377,7 @@ func (e encoder) marshalAny(any protoreflect.Message) bool {
 	err = proto.UnmarshalOptions{
 		AllowPartial:   true,
 		Resolver:       e.opts.Resolver,
-		RecursionLimit: e.anyRecursionLimit,
+		RecursionLimit: e.recursionLimit,
 	}.Unmarshal(value.Bytes(), m)
 	if err != nil {
 		return false
@@ -390,7 +389,7 @@ func (e encoder) marshalAny(any protoreflect.Message) bool {
 
 	// Field name is the proto field name enclosed in [].
 	e.WriteName("[" + typeURL + "]")
-	e.anyRecursionLimit--
+	e.recursionLimit--
 	err = e.marshalMessage(m.ProtoReflect(), true)
 	if err != nil {
 		e.Reset(pos)

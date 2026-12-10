@@ -1741,4 +1741,25 @@ func TestMarshalAnyRecursionLimit(t *testing.T) {
 			t.Errorf("Marshal(nestedMessage(110)) missing leaf field")
 		}
 	})
+
+	t.Run("counts outer message fields", func(t *testing.T) {
+		// Outer OptAny field consumes 1 level of the 100-level shared recursion budget.
+		b, err := prototext.Marshal(&pb2.KnownTypes{OptAny: nestedAny(t, 99, leaf)})
+		if err != nil {
+			t.Fatalf("Marshal(at limit) error: %v", err)
+		}
+		got := string(b)
+		if !strings.Contains(got, "opt_int32:42") || strings.Contains(got, "type_url:") {
+			t.Errorf("Marshal(KnownTypes{nestedAny(99)}) = %q, want fully expanded leaf without raw type_url", got)
+		}
+
+		b, err = prototext.Marshal(&pb2.KnownTypes{OptAny: nestedAny(t, 100, leaf)})
+		if err != nil {
+			t.Fatalf("Marshal(over limit) error: %v", err)
+		}
+		got = string(b)
+		if !strings.Contains(got, `type_url:"type.googleapis.com/pb2.Scalars"`) || strings.Contains(got, "opt_int32:42") {
+			t.Errorf("Marshal(KnownTypes{nestedAny(100)}) = %q, want raw Any fallback at limit", got)
+		}
+	})
 }
