@@ -375,7 +375,7 @@ Loop:
 				parseErr = err
 				break Loop
 			}
-			n = protowire.ConsumeFieldValue(num, wtyp, b)
+			n = protowire.ConsumeFieldValueDepth(num, wtyp, b, opts.depth)
 			if n < 0 {
 				parseErr = errDecode
 				break Loop
