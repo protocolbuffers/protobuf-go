@@ -7,6 +7,8 @@ package impl
 import (
 	"fmt"
 	"reflect"
+	"sync/atomic"
+	"unsafe"
 
 	"google.golang.org/protobuf/internal/detrand"
 	"google.golang.org/protobuf/internal/pragma"
@@ -429,21 +431,33 @@ func (m *messageIfaceWrapper) protoUnwrap() any {
 // Exactly one of the returned values is populated.
 func (mi *MessageInfo) checkField(fd protoreflect.FieldDescriptor) (*fieldInfo, protoreflect.ExtensionTypeDescriptor) {
 	var fi *fieldInfo
-	if n := fd.Number(); 0 < n && int(n) < len(mi.denseFields) {
+	n := fd.Number()
+	if 0 < n && int(n) < len(mi.denseFields) {
 		fi = mi.denseFields[n]
-	} else {
-		fi = mi.fields[n]
 	}
 	if fi != nil {
-		if fi.fieldDesc != fd {
-			if got, want := fd.FullName(), fi.fieldDesc.FullName(); got != want {
-				panic(fmt.Sprintf("mismatching field: got %v, want %v", got, want))
-			}
-			panic(fmt.Sprintf("mismatching field: %v", fd.FullName()))
+		if fi.fieldDesc == fd {
+			return fi, nil
 		}
-		return fi, nil
+		panic(mismatchingFieldMsg(fd, fi))
 	}
+	if extDesc, ok := fd.(*extensionTypeDescriptor); ok && extDesc != nil && extDesc.xi != nil {
+		if atomic.LoadPointer(&extDesc.xi.extendedMI) == unsafe.Pointer(mi) {
+			return nil, extDesc
+		}
+	}
+	return mi.checkFieldSlow(fd, n)
+}
 
+func (mi *MessageInfo) checkFieldSlow(fd protoreflect.FieldDescriptor, n protoreflect.FieldNumber) (*fieldInfo, protoreflect.ExtensionTypeDescriptor) {
+	if n <= 0 || int(n) >= len(mi.denseFields) {
+		if fi := mi.fields[n]; fi != nil {
+			if fi.fieldDesc == fd {
+				return fi, nil
+			}
+			panic(mismatchingFieldMsg(fd, fi))
+		}
+	}
 	if fd.IsExtension() {
 		if got, want := fd.ContainingMessage().FullName(), mi.Desc.FullName(); got != want {
 			// TODO: Should this be exact containing message descriptor match?
@@ -456,7 +470,17 @@ func (mi *MessageInfo) checkField(fd protoreflect.FieldDescriptor) (*fieldInfo, 
 		if !ok {
 			panic(fmt.Sprintf("extension %v does not implement protoreflect.ExtensionTypeDescriptor", fd.FullName()))
 		}
+		if extDesc, ok := fd.(*extensionTypeDescriptor); ok && extDesc != nil && extDesc.xi != nil && atomic.LoadPointer(&extDesc.xi.extendedMI) == nil {
+			atomic.CompareAndSwapPointer(&extDesc.xi.extendedMI, nil, unsafe.Pointer(mi))
+		}
 		return nil, xtd
 	}
 	panic(fmt.Sprintf("field %v is invalid", fd.FullName()))
+}
+
+func mismatchingFieldMsg(fd protoreflect.FieldDescriptor, fi *fieldInfo) string {
+	if got, want := fd.FullName(), fi.fieldDesc.FullName(); got != want {
+		return fmt.Sprintf("mismatching field: got %v, want %v", got, want)
+	}
+	return fmt.Sprintf("mismatching field: %v", fd.FullName())
 }
