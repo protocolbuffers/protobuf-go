@@ -191,6 +191,9 @@ func consumeOpaqueMessageSlice(b []byte, p pointer, wtyp protowire.Type, f *code
 	if sp.IsNil() {
 		sp = p.AtomicSetPointerIfNil(pointerOfValue(reflect.New(f.ft.Elem())))
 	}
+	if s := sp.PointerSlice(); len(s) == cap(s) {
+		sp.growPointerSlice(countRun(b[n:], f.num, wtyp))
+	}
 	sp.AppendPointerSlice(mp)
 	out.n = n
 	out.initialized = o.initialized
