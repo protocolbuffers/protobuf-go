@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/internal/encoding/messageset"
+	"google.golang.org/protobuf/internal/flags"
 	"google.golang.org/protobuf/internal/order"
 	"google.golang.org/protobuf/internal/pragma"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -174,25 +175,31 @@ func (o MarshalOptions) MarshalState(in protoiface.MarshalInput) (protoiface.Mar
 func (o MarshalOptions) marshal(b []byte, m protoreflect.Message) (out protoiface.MarshalOutput, err error) {
 	allowPartial := o.AllowPartial
 	o.AllowPartial = true
+	var noInitCheck bool
 	if methods := protoMethods(m); methods != nil && methods.Marshal != nil &&
 		!(o.Deterministic && methods.Flags&protoiface.SupportMarshalDeterministic == 0) {
+		noInitCheck = methods.Flags&flags.SupportNoInitCheck != 0
 		in := protoiface.MarshalInput{
 			Message: m,
 			Buf:     b,
 			Flags:   o.flags(),
 		}
-		if methods.Size != nil {
-			sout := methods.Size(protoiface.SizeInput{
-				Message: m,
-				Flags:   in.Flags,
-			})
-			if cap(b) < len(b)+sout.Size {
-				in.Buf = make([]byte, len(b), growcap(cap(b), len(b)+sout.Size))
-				copy(in.Buf, b)
+		if len(b) == 0 && methods.Flags&flags.SupportMarshalOnePass != 0 {
+			out, err = methods.Marshal(in)
+		} else {
+			if methods.Size != nil {
+				sout := methods.Size(protoiface.SizeInput{
+					Message: m,
+					Flags:   in.Flags,
+				})
+				if cap(b) < len(b)+sout.Size {
+					in.Buf = make([]byte, len(b), growcap(cap(b), len(b)+sout.Size))
+					copy(in.Buf, b)
+				}
+				in.Flags |= protoiface.MarshalUseCachedSize
 			}
-			in.Flags |= protoiface.MarshalUseCachedSize
+			out, err = methods.Marshal(in)
 		}
-		out, err = methods.Marshal(in)
 	} else {
 		out.Buf, err = o.marshalMessageSlow(b, m)
 	}
@@ -203,7 +210,7 @@ func (o MarshalOptions) marshal(b []byte, m protoreflect.Message) (out protoifac
 		}
 		return out, err
 	}
-	if allowPartial {
+	if allowPartial || noInitCheck {
 		return out, nil
 	}
 	return out, checkInitialized(m)
