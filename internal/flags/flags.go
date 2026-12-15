@@ -22,3 +22,8 @@ const ProtoLegacy = protoLegacy
 // extension fields at unmarshal time, but defers creating the message
 // structure until the extension is first accessed.
 const LazyUnmarshalExtensions = ProtoLegacy
+
+// Internal SupportFlags bit on protoiface.Methods.Flags.
+// SupportNoInitCheck indicates the message and all its transitive fields
+// have no required fields, so Marshal may skip CheckInitialized.
+const SupportNoInitCheck uint64 = 1 << 63
