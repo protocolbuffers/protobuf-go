@@ -27,7 +27,9 @@ type mapInfo struct {
 }
 
 func encoderFuncsForMap(fd protoreflect.FieldDescriptor, ft reflect.Type) (valueMessage *MessageInfo, funcs pointerCoderFuncs) {
-	// TODO: Consider generating specialized map coders.
+	if fastFuncs, ok := fastMapCoder(fd, ft); ok {
+		return nil, fastFuncs
+	}
 	keyField := fd.MapKey()
 	valField := fd.MapValue()
 	keyWiretag := protowire.EncodeTag(1, wireTypes[keyField.Kind()])
