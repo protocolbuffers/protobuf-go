@@ -122,6 +122,10 @@ func (e encoder) marshalAny(m protoreflect.Message) error {
 		}
 	}
 
+	if e.recursionLimit <= 0 {
+		return errors.New("%s: exceeded max recursion depth", genid.Any_message_fullname)
+	}
+
 	typeVal := m.Get(fdType)
 	valueVal := m.Get(fdValue)
 
@@ -134,12 +138,15 @@ func (e encoder) marshalAny(m protoreflect.Message) error {
 
 	em := emt.New()
 	err = proto.UnmarshalOptions{
-		AllowPartial: true, // never check required fields inside an Any
-		Resolver:     e.opts.Resolver,
+		AllowPartial:   true, // never check required fields inside an Any
+		Resolver:       e.opts.Resolver,
+		RecursionLimit: e.recursionLimit,
 	}.Unmarshal(valueVal.Bytes(), em.Interface())
 	if err != nil {
 		return errors.New("%s: unable to unmarshal %q: %v", genid.Any_message_fullname, typeURL, err)
 	}
+
+	e.recursionLimit--
 
 	// If type of value has custom JSON encoding, marshal out a field "value"
 	// with corresponding custom JSON encoding of the embedded message as a

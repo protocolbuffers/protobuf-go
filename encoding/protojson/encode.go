@@ -21,7 +21,10 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
-const defaultIndent = "  "
+const (
+	defaultIndent                = "  "
+	defaultMarshalRecursionLimit = 100
+)
 
 // Format formats the message as a multiline string.
 // This function is only intended for human consumption and ignores errors.
@@ -160,7 +163,7 @@ func (o MarshalOptions) marshal(b []byte, m proto.Message) ([]byte, error) {
 		return append(b, '{', '}'), nil
 	}
 
-	enc := encoder{internalEnc, o}
+	enc := encoder{internalEnc, o, defaultMarshalRecursionLimit}
 	if err := enc.marshalMessage(m.ProtoReflect(), ""); err != nil {
 		return nil, err
 	}
@@ -172,7 +175,8 @@ func (o MarshalOptions) marshal(b []byte, m proto.Message) ([]byte, error) {
 
 type encoder struct {
 	*json.Encoder
-	opts MarshalOptions
+	opts           MarshalOptions
+	recursionLimit int
 }
 
 // typeFieldDesc is a synthetic field descriptor used for the "@type" field.
@@ -239,6 +243,10 @@ func (e encoder) marshalMessage(m protoreflect.Message, typeURL string) error {
 
 	if marshal := wellKnownTypeMarshaler(m.Descriptor().FullName()); marshal != nil {
 		return marshal(e, m)
+	}
+
+	if e.recursionLimit > 0 {
+		e.recursionLimit--
 	}
 
 	e.StartObject()
