@@ -372,6 +372,12 @@ func TestBytes(t *testing.T) {
 	}, {
 		appendOps:  ops{appendRaw("\x85\x80\x00hell")},
 		consumeOps: ops{consumeBytes{wantErr: io.ErrUnexpectedEOF}},
+	}, {
+		appendOps:  ops{appendRaw("\x83\x80\x80\x80\x80\x00abc")},
+		consumeOps: ops{consumeBytes{wantErr: errOverflow}},
+	}, {
+		appendOps:  ops{appendRaw("\x83\x80\x80\x80\x10abc")},
+		consumeOps: ops{consumeBytes{wantErr: errOverflow}},
 	}})
 }
 

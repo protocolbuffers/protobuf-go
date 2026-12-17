@@ -2385,6 +2385,20 @@ var testInvalidMessages = []testProto{
 			}),
 		}.Marshal(),
 	},
+	{
+		desc:     "overlong 6-byte length prefix",
+		decodeTo: []proto.Message{(*testpb.TestAllTypes)(nil), (*testeditionspb.TestAllTypes)(nil)},
+		wire: protopack.Message{
+			protopack.Tag{15, protopack.BytesType}, protopack.Raw("\x83\x80\x80\x80\x80\x00abc"),
+		}.Marshal(),
+	},
+	{
+		desc:     "5-byte length prefix exceeding MaxInt32",
+		decodeTo: []proto.Message{(*testpb.TestAllTypes)(nil), (*testeditionspb.TestAllTypes)(nil)},
+		wire: protopack.Message{
+			protopack.Tag{15, protopack.BytesType}, protopack.Raw("\x83\x80\x80\x80\x10abc"),
+		}.Marshal(),
+	},
 }
 
 // recursivelyNestedMessage returns a message with 2*depth submessages

@@ -462,6 +462,9 @@ func ConsumeBytes(b []byte) (v []byte, n int) {
 	if n < 0 {
 		return nil, n // forward error code
 	}
+	if n > 5 || m > math.MaxInt32 {
+		return nil, errCodeOverflow
+	}
 	if m > uint64(len(b[n:])) {
 		return nil, errCodeTruncated
 	}
