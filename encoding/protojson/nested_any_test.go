@@ -307,7 +307,7 @@ type nestedAnyCost struct {
 
 func measureNestedAny(t *testing.T, raw []byte) nestedAnyCost {
 	t.Helper()
-	if err := protojson.Unmarshal(raw, &anypb.Any{}); err != nil {
+	if err := (protojson.UnmarshalOptions{RecursionLimit: 10000}).Unmarshal(raw, &anypb.Any{}); err != nil {
 		t.Fatalf("warmup: %v", err)
 	}
 	n := 1
@@ -319,7 +319,7 @@ func measureNestedAny(t *testing.T, raw []byte) nestedAnyCost {
 		runtime.ReadMemStats(&before)
 		start := time.Now()
 		for i := 0; i < n; i++ {
-			if err := protojson.Unmarshal(raw, &anypb.Any{}); err != nil {
+			if err := (protojson.UnmarshalOptions{RecursionLimit: 10000}).Unmarshal(raw, &anypb.Any{}); err != nil {
 				t.Fatal(err)
 			}
 		}
