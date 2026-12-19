@@ -317,16 +317,19 @@ func consume{{.Name}}Ptr(b []byte, p pointer, wtyp protowire.Type, f *coderField
 		return out, errDecode
 	}
 	vp := p.{{.GoType.PointerMethod}}Ptr()
+{{- if or (eq .Name "Bytes") (eq .Name "String")}}
 	if *vp == nil {
 		*vp = new({{.GoType}})
 	}
-{{- if or (eq .Name "Bytes") (eq .Name "String")}}
 	if opts.AliasStringsAndBytes() {
 		**vp = {{template "Alias" .}}
 	} else {
 		**vp = {{.ToGoType}}
 	}
 {{- else}}
+	if *vp == nil {
+		*vp = new({{.GoType}})
+	}
 	**vp = {{.ToGoType}}
 {{- end}}
 	out.n = n
@@ -590,7 +593,13 @@ func consume{{.Name}}Value(b []byte, _ protoreflect.Value, _ protowire.Number, w
 		return protoreflect.Value{}, out, errDecode
 	}
 	out.n = n
+{{- if eq .Name "String"}}
 	return {{.ToValue}}, out, nil
+{{- else if eq .Name "Bytes"}}
+	return {{.ToValue}}, out, nil
+{{- else}}
+	return {{.ToValue}}, out, nil
+{{- end}}
 }
 
 var coder{{.Name}}Value = valueCoderFuncs{
@@ -692,7 +701,13 @@ func consume{{.Name}}SliceValue(b []byte, listv protoreflect.Value, _ protowire.
 	if n < 0 {
 		return protoreflect.Value{}, out, errDecode
 	}
+{{- if eq .Name "String"}}
 	list.Append({{.ToValue}})
+{{- else if eq .Name "Bytes"}}
+	list.Append({{.ToValue}})
+{{- else}}
+	list.Append({{.ToValue}})
+{{- end}}
 	out.n = n
 	return listv, out, nil
 }
