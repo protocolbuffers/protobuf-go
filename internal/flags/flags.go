@@ -22,3 +22,14 @@ const ProtoLegacy = protoLegacy
 // extension fields at unmarshal time, but defers creating the message
 // structure until the extension is first accessed.
 const LazyUnmarshalExtensions = ProtoLegacy
+
+// Internal SupportFlags bits on protoiface.Methods.Flags.
+const (
+	// SupportMarshalOnePass indicates Marshal can perform single-pass
+	// stack-buffered marshaling when given a nil output buffer, skipping Size.
+	SupportMarshalOnePass uint64 = 1 << 62
+
+	// SupportNoInitCheck indicates the message and all its transitive fields
+	// have no required fields, so Marshal may skip CheckInitialized.
+	SupportNoInitCheck uint64 = 1 << 63
+)
