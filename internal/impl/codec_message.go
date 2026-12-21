@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/internal/encoding/messageset"
+	"google.golang.org/protobuf/internal/flags"
 	"google.golang.org/protobuf/internal/order"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/runtime/protoiface"
@@ -195,6 +196,9 @@ func (mi *MessageInfo) makeCoderMethods(t reflect.Type, si structInfo) {
 	}
 	if mi.methods.CheckInitialized == nil {
 		mi.methods.CheckInitialized = mi.checkInitialized
+		if !mi.needsInitCheck {
+			mi.methods.Flags |= flags.SupportNoInitCheck
+		}
 	}
 	if mi.methods.Merge == nil {
 		mi.methods.Merge = mi.merge
