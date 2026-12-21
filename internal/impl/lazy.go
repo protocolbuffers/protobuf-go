@@ -105,7 +105,7 @@ func (mi *MessageInfo) unmarshalField(b []byte, p pointer, f *coderFieldInfo, op
 		} else {
 			var n int
 			tag, n = protowire.ConsumeVarint(b)
-			if n < 0 {
+			if n < 0 || n > 5 {
 				return errors.New("invalid wire data")
 			}
 			b = b[n:]
@@ -241,7 +241,7 @@ Loop:
 		} else {
 			var n int
 			tag, n = protowire.ConsumeVarint(b)
-			if n < 0 {
+			if n < 0 || n > 5 {
 				parseErr = errDecode
 				break Loop
 			}

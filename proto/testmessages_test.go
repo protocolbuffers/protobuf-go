@@ -2399,6 +2399,20 @@ var testInvalidMessages = []testProto{
 			protopack.Tag{15, protopack.BytesType}, protopack.Raw("\x83\x80\x80\x80\x10abc"),
 		}.Marshal(),
 	},
+	{
+		desc:     "overlong 6-byte field tag",
+		decodeTo: []proto.Message{(*testpb.TestAllTypes)(nil), (*testeditionspb.TestAllTypes)(nil)},
+		wire: protopack.Message{
+			protopack.Denormalized{5, protopack.Tag{1, protopack.VarintType}}, protopack.Varint(1234),
+		}.Marshal(),
+	},
+	{
+		desc:     "overlong 9-byte field tag",
+		decodeTo: []proto.Message{(*testpb.TestAllTypes)(nil), (*testeditionspb.TestAllTypes)(nil)},
+		wire: protopack.Message{
+			protopack.Denormalized{8, protopack.Tag{1, protopack.VarintType}}, protopack.Varint(1234),
+		}.Marshal(),
+	},
 }
 
 // recursivelyNestedMessage returns a message with 2*depth submessages

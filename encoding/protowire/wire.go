@@ -165,10 +165,16 @@ func AppendTag(b []byte, num Number, typ Type) []byte {
 
 // ConsumeTag parses b as a varint-encoded tag, reporting its length.
 // This returns a negative length upon an error (see [ParseError]).
+//
+// A tag encodes a 32-bit value and never needs more than five bytes,
+// so a longer encoding is rejected.
 func ConsumeTag(b []byte) (Number, Type, int) {
 	v, n := ConsumeVarint(b)
 	if n < 0 {
 		return 0, 0, n // forward error code
+	}
+	if n > 5 {
+		return 0, 0, errCodeOverflow
 	}
 	num, typ := DecodeTag(v)
 	if num < MinValidNumber {
