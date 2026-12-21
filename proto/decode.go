@@ -59,6 +59,11 @@ type UnmarshalOptions struct {
 //
 // See the [UnmarshalOptions] type if you need more control.
 func Unmarshal(b []byte, m Message) error {
+	if mr, ok := m.(interface{ Reset() }); ok && hasProtoMethods {
+		mr.Reset()
+		_, err := UnmarshalOptions{Merge: true, RecursionLimit: protowire.DefaultRecursionLimit}.unmarshal(b, m.ProtoReflect())
+		return err
+	}
 	_, err := UnmarshalOptions{RecursionLimit: protowire.DefaultRecursionLimit}.unmarshal(b, m.ProtoReflect())
 	return err
 }
@@ -68,6 +73,12 @@ func Unmarshal(b []byte, m Message) error {
 func (o UnmarshalOptions) Unmarshal(b []byte, m Message) error {
 	if o.RecursionLimit == 0 {
 		o.RecursionLimit = protowire.DefaultRecursionLimit
+	}
+	if !o.Merge {
+		if mr, ok := m.(interface{ Reset() }); ok && hasProtoMethods {
+			mr.Reset()
+			o.Merge = true
+		}
 	}
 	_, err := o.unmarshal(b, m.ProtoReflect())
 	return err
