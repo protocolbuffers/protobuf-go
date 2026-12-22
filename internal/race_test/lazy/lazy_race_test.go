@@ -67,6 +67,8 @@ const envVar = "GO_TESTING_IN_SUBPROCESS"
 func TestRaceDetectionOnWrite(t *testing.T) {
 	var x *testopaquepb.TestAllTypes
 	var y *testopaquepb.TestAllTypes_NestedMessage
+	var req *testopaquepb.TestRequiredLazy
+	var reqVal *testopaquepb.TestRequired
 	var z int32
 	// A table of test cases to expose to the race detector.
 	// The name will be set in an environment variable, so don't use special characters or spaces.
@@ -115,6 +117,12 @@ func TestRaceDetectionOnWrite(t *testing.T) {
 			},
 		},
 		{
+			name: "TestSetSize",
+			// OptionalLazyMessage is index 0 (word 0) and non-nil, avoiding a lazy SizeField call on clear.
+			l1: func() { req.SetOptionalLazyMessage(reqVal) },
+			l2: func() { proto.Size(req) },
+		},
+		{
 			name: "TestClearHas",
 			l1:   func() { x.ClearOptionalLazyNestedMessage() },
 			l2: func() {
@@ -133,6 +141,8 @@ func TestRaceDetectionOnWrite(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				x = makeM2()
 				y = x.GetOptionalLazyNestedMessage()
+				req = fillRequiredLazy()
+				reqVal = req.GetOptionalLazyMessage()
 				z = 0
 				execCase(t, tc)
 				return
