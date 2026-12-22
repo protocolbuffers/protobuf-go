@@ -148,6 +148,13 @@ func (p pointer) AppendPointerSlice(v pointer) {
 	*(*[]pointer)(p.p) = append(*(*[]pointer)(p.p), v)
 }
 
+// growPointerSlice grows p, which must be a []*T, to have room for addCap more
+// elements.
+func (p pointer) growPointerSlice(addCap int) {
+	sp := (*[]pointer)(p.p)
+	*sp = slices.Grow(*sp, addCap)
+}
+
 // SetPointer sets *p to v.
 func (p pointer) SetPointer(v pointer) {
 	*(*unsafe.Pointer)(p.p) = (unsafe.Pointer)(v.p)
@@ -182,6 +189,16 @@ func (p pointer) growUint64Slice(addCap int) {
 
 func (p pointer) growFloat64Slice(addCap int) {
 	p.growInt64Slice(addCap)
+}
+
+func (p pointer) growStringSlice(addCap int) {
+	sp := p.StringSlice()
+	*sp = slices.Grow(*sp, addCap)
+}
+
+func (p pointer) growBytesSlice(addCap int) {
+	sp := p.BytesSlice()
+	*sp = slices.Grow(*sp, addCap)
 }
 
 // Static check that MessageState does not exceed the size of a pointer.
