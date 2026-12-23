@@ -140,6 +140,12 @@ func TestTag(t *testing.T) {
 		appendOps:  ops{appendVarint{inVal: ((math.MaxInt32+1)<<3 | uint64(VarintType))}},
 		wantRaw:    dhex("8080808040"),
 		consumeOps: ops{consumeTag{wantErr: errFieldNumber}},
+	}, {
+		appendOps:  ops{appendRaw(dhex("888080808000"))},
+		consumeOps: ops{consumeTag{wantErr: errOverflow}},
+	}, {
+		appendOps:  ops{appendRaw(dhex("888080808080808000"))},
+		consumeOps: ops{consumeTag{wantErr: errOverflow}},
 	}})
 }
 
