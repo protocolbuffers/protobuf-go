@@ -34,7 +34,7 @@ installation instructions.
 The project welcomes submissions, but to make sure things are well coordinated
 we ask that contributors discuss any significant changes before starting work.
 Best practice is to connect your work to the
-[issue tracker](https://github.com/golang/protobuf/issues),
+[issue tracker](https://github.com/protocolbuffers/protobuf-go/issues),
 either by filing a new issue or by claiming an existing issue.
 
 

@@ -134,14 +134,16 @@ Summary of the packages provided by this module:
 
 ## Reporting issues
 
-The issue tracker for this project is currently located at
-[golang/protobuf](https://github.com/golang/protobuf/issues).
+The issue tracker for this project is located at
+[protocolbuffers/protobuf-go/issues](https://github.com/protocolbuffers/protobuf-go/issues).
+Issues are no longer tracked in the legacy
+[golang/protobuf](https://github.com/golang/protobuf) (v1) repository.
 
-Please report any issues there with a sufficient description of the bug or
-feature request. Bug reports should ideally be accompanied by a minimal
-reproduction of the issue. Irreproducible bugs are difficult to diagnose and fix
-(and likely to be closed after some period of time). Bug reports must specify
-the version of the
+Please report any issues here using one of our issue templates with a sufficient
+description of the bug or feature request. Bug reports should ideally be
+accompanied by a minimal reproduction of the issue. Irreproducible bugs are
+difficult to diagnose and fix (and likely to be closed after some period of
+time). Bug reports must specify the version of the
 [Go protocol buffer module](https://github.com/protocolbuffers/protobuf-go/releases)
 and also the version of the
 [protocol buffer toolchain](https://github.com/protocolbuffers/protobuf/releases)

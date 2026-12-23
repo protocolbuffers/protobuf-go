@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & Troubleshooting
+    url: https://groups.google.com/forum/#!forum/protobuf
+    about: Please ask questions and troubleshooting requests on the protobuf mailing list.
+  - name: Security Vulnerability
+    url: https://bughunters.google.com/report
+    about: Please report security vulnerabilities privately via the Google Vulnerability Reward Program (see SECURITY.md).
