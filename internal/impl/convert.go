@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 
+	"google.golang.org/protobuf/internal/filedesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -381,7 +382,7 @@ type enumConverter struct {
 func newEnumConverter(goType reflect.Type, fd protoreflect.FieldDescriptor) Converter {
 	var def protoreflect.Value
 	if fd.Cardinality() == protoreflect.Repeated {
-		def = protoreflect.ValueOfEnum(fd.Enum().Values().Get(0).Number())
+		def = protoreflect.ValueOfEnum(filedesc.FirstEnumNumber(fd.Enum()))
 	} else {
 		def = fd.Default()
 	}

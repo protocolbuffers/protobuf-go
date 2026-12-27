@@ -5,6 +5,7 @@
 package filedesc
 
 import (
+	"bytes"
 	"fmt"
 	"sync"
 
@@ -269,9 +270,10 @@ func (ed *Enum) unmarshalSeed(b []byte, sb *strs.Builder, pf *File, pd protorefl
 	ed.L0.Parent = pd
 	ed.L0.Index = i
 	ed.L1.EditionFeatures = featuresFromParentDesc(ed.Parent())
+	ed.raw = b
 
-	var numValues int
-	for b := b; len(b) > 0; {
+	var seenValue bool
+	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
 		b = b[n:]
 		switch typ {
@@ -282,7 +284,10 @@ func (ed *Enum) unmarshalSeed(b []byte, sb *strs.Builder, pf *File, pd protorefl
 			case genid.EnumDescriptorProto_Name_field_number:
 				ed.L0.FullName = appendFullName(sb, pd.FullName(), v)
 			case genid.EnumDescriptorProto_Value_field_number:
-				numValues++
+				if !seenValue {
+					seenValue = true
+					_, ed.L1.firstNumber = unmarshalRawEnumValue(v)
+				}
 			}
 		case protowire.VarintType:
 			v, m := protowire.ConsumeVarint(b)
@@ -296,32 +301,62 @@ func (ed *Enum) unmarshalSeed(b []byte, sb *strs.Builder, pf *File, pd protorefl
 			b = b[m:]
 		}
 	}
+}
 
-	// Only construct enum value descriptors for top-level enums since
-	// they are needed for registration.
-	if pd != pf {
-		return
-	}
-	ed.L1.eagerValues = true
-	ed.L2 = new(EnumL2)
-	ed.L2.Values.List = make([]EnumValue, numValues)
-	for i := 0; len(b) > 0; {
-		num, typ, n := protowire.ConsumeTag(b)
+func unmarshalRawEnumValue(b []byte) (name []byte, num protoreflect.EnumNumber) {
+	for len(b) > 0 {
+		fnum, typ, n := protowire.ConsumeTag(b)
 		b = b[n:]
 		switch typ {
 		case protowire.BytesType:
 			v, m := protowire.ConsumeBytes(b)
 			b = b[m:]
-			switch num {
-			case genid.EnumDescriptorProto_Value_field_number:
-				ed.L2.Values.List[i].unmarshalFull(v, sb, pf, ed, i)
-				i++
+			if fnum == genid.EnumValueDescriptorProto_Name_field_number {
+				name = v
+			}
+		case protowire.VarintType:
+			v, m := protowire.ConsumeVarint(b)
+			b = b[m:]
+			if fnum == genid.EnumValueDescriptorProto_Number_field_number {
+				num = protoreflect.EnumNumber(v)
 			}
 		default:
-			m := protowire.ConsumeFieldValue(num, typ, b)
-			b = b[m:]
+			b = b[protowire.ConsumeFieldValue(fnum, typ, b):]
 		}
 	}
+	return name, num
+}
+
+// RawValueNames is a pseudo-internal API for reading the value names of a
+// raw-built enum without initializing Enum.L2. The returned names alias
+// File.builder.RawDescriptor. It returns (nil, false) if ed was not built from
+// a raw descriptor or contains an empty or dotted value name.
+//
+// WARNING: This method is exempt from the compatibility promise and may be
+// removed in the future without warning.
+func (ed *Enum) RawValueNames() ([]protoreflect.Name, bool) {
+	if ed.raw == nil {
+		return nil, false
+	}
+	var names []protoreflect.Name
+	for b := ed.raw; len(b) > 0; {
+		num, typ, n := protowire.ConsumeTag(b)
+		b = b[n:]
+		if typ != protowire.BytesType {
+			b = b[protowire.ConsumeFieldValue(num, typ, b):]
+			continue
+		}
+		v, m := protowire.ConsumeBytes(b)
+		b = b[m:]
+		if num == genid.EnumDescriptorProto_Value_field_number {
+			rawName, _ := unmarshalRawEnumValue(v)
+			if len(rawName) == 0 || bytes.IndexByte(rawName, '.') >= 0 {
+				return nil, false
+			}
+			names = append(names, protoreflect.Name(strs.UnsafeString(rawName)))
+		}
+	}
+	return names, true
 }
 
 func (md *Message) unmarshalSeed(b []byte, sb *strs.Builder, pf *File, pd protoreflect.Descriptor, i int) {

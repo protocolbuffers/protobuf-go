@@ -17,6 +17,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/internal/filedesc"
 	pimpl "google.golang.org/protobuf/internal/impl"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -1603,4 +1604,40 @@ func BenchmarkReflect(b *testing.B) {
 			})
 		}
 	})
+}
+
+func TestLazyEnumConverter(t *testing.T) {
+	pb := new(descriptorpb.FileDescriptorProto)
+	if err := prototext.Unmarshal([]byte(`
+		syntax: "proto2" name: "conv_lazy.proto" package: "conv"
+		enum_type: [{name: "E" value: [{name: "A" number: -3}, {name: "B" number: 1}]}, {name: "Empty"}]
+		message_type: [{name: "M" field: [
+			{name: "s" number: 1 label: LABEL_OPTIONAL type: TYPE_ENUM type_name: ".conv.E"},
+			{name: "r" number: 2 label: LABEL_REPEATED type: TYPE_ENUM type_name: ".conv.E"},
+			{name: "re" number: 3 label: LABEL_REPEATED type: TYPE_ENUM type_name: ".conv.Empty"}
+		]}]
+	`), pb); err != nil {
+		t.Fatalf("prototext.Unmarshal() error: %v", err)
+	}
+	raw, err := proto.Marshal(pb)
+	if err != nil {
+		t.Fatalf("proto.Marshal() error: %v", err)
+	}
+	fd := filedesc.Builder{RawDescriptor: raw, FileRegistry: new(protoregistry.Files)}.Build().File.(*filedesc.File)
+	fields := fd.Messages().ByName("M").Fields()
+	if got := pimpl.NewConverter(reflect.TypeOf(AberrantEnum(0)), fields.ByName("s")).Zero().Enum(); got != -3 {
+		t.Errorf("singular Zero() = %v, want -3", got)
+	}
+	if got := pimpl.NewConverter(reflect.TypeOf([]AberrantEnum{}), fields.ByName("r")).New().List().NewElement().Enum(); got != -3 {
+		t.Errorf("repeated NewElement() = %v, want -3", got)
+	}
+	if got := pimpl.NewConverter(reflect.TypeOf([]AberrantEnum{}), fields.ByName("re")).New().List().NewElement().Enum(); got != 0 {
+		t.Errorf("empty repeated NewElement() = %v, want 0", got)
+	}
+	if fd.Enums().ByName("E").(*filedesc.Enum).L2 != nil {
+		t.Errorf("E.L2 != nil after singular and repeated NewConverter")
+	}
+	if ed := (pimpl.Export{}).EnumDescriptorOf(AberrantEnum(0)); ed.Values().Len() != 1 || ed.Values().Get(0).Number() != 0 {
+		t.Errorf("aberrant EnumDescriptorOf values = %v, want 1 zero value", ed.Values())
+	}
 }

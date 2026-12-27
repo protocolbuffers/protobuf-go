@@ -170,7 +170,7 @@ func (fd *File) lazyInit() *FileL2 {
 func (fd *File) lazyInitOnce() {
 	fd.mu.Lock()
 	if fd.L2 == nil {
-		fd.lazyRawInit() // recursively initializes all L2 structures
+		fd.lazyRawInit() // initializes L2 structures (except Enum.L2)
 	}
 	atomic.StoreUint32(&fd.once, 1)
 	fd.mu.Unlock()
@@ -189,12 +189,15 @@ type (
 	Enum struct {
 		Base
 		L1 EnumL1
-		L2 *EnumL2 // protected by fileDesc.once
+		L2 *EnumL2 // protected by once
+
+		raw  []byte // wire-encoded EnumDescriptorProto; nil if not raw-built
+		once sync.Once
 	}
 	EnumL1 struct {
 		EditionFeatures EditionFeatures
 		Visibility      int32
-		eagerValues     bool // controls whether EnumL2.Values is already populated
+		firstNumber     protoreflect.EnumNumber // number of the first value in raw
 	}
 	EnumL2 struct {
 		Options        func() protoreflect.ProtoMessage
@@ -219,25 +222,40 @@ func (ed *Enum) Options() protoreflect.ProtoMessage {
 	}
 	return descopts.Enum
 }
-func (ed *Enum) Values() protoreflect.EnumValueDescriptors {
-	if ed.L1.eagerValues {
-		return &ed.L2.Values
-	}
-	return &ed.lazyInit().Values
-}
-func (ed *Enum) ReservedNames() protoreflect.Names       { return &ed.lazyInit().ReservedNames }
-func (ed *Enum) ReservedRanges() protoreflect.EnumRanges { return &ed.lazyInit().ReservedRanges }
-func (ed *Enum) Format(s fmt.State, r rune)              { descfmt.FormatDesc(s, r, ed) }
-func (ed *Enum) ProtoType(protoreflect.EnumDescriptor)   {}
+func (ed *Enum) Values() protoreflect.EnumValueDescriptors { return &ed.lazyInit().Values }
+func (ed *Enum) ReservedNames() protoreflect.Names         { return &ed.lazyInit().ReservedNames }
+func (ed *Enum) ReservedRanges() protoreflect.EnumRanges   { return &ed.lazyInit().ReservedRanges }
+func (ed *Enum) Format(s fmt.State, r rune)                { descfmt.FormatDesc(s, r, ed) }
+func (ed *Enum) ProtoType(protoreflect.EnumDescriptor)     {}
 
 // This is not part of the EnumDescriptor interface. It is just used to reconstruct
 // the original FileDescriptor proto.
 func (ed *Enum) Visibility() int32 { return ed.L1.Visibility }
 
 func (ed *Enum) lazyInit() *EnumL2 {
-	ed.L0.ParentFile.lazyInit() // implicitly initializes L2
+	if ed.raw != nil {
+		ed.once.Do(func() {
+			sb := getBuilder()
+			defer putBuilder(sb)
+			ed.unmarshalFull(ed.raw, sb)
+		})
+	}
 	return ed.L2
 }
+
+// FirstEnumNumber reports the number of the first enum value without
+// materializing lazy enum value descriptors when possible, or 0 if ed has
+// no values.
+func FirstEnumNumber(ed protoreflect.EnumDescriptor) protoreflect.EnumNumber {
+	if e, ok := ed.(*Enum); ok && e.raw != nil {
+		return e.L1.firstNumber
+	}
+	if evs := ed.Values(); evs.Len() > 0 {
+		return evs.Get(0).Number()
+	}
+	return 0
+}
+
 func (ed *Enum) IsClosed() bool {
 	return !ed.L1.EditionFeatures.IsOpenEnum
 }
@@ -691,17 +709,9 @@ func DefaultValue(v protoreflect.Value, ev protoreflect.EnumValueDescriptor) def
 	return dv
 }
 
-func unmarshalDefault(b []byte, k protoreflect.Kind, pf *File, ed protoreflect.EnumDescriptor) defaultValue {
+func unmarshalDefault(b []byte, k protoreflect.Kind, ed protoreflect.EnumDescriptor) defaultValue {
 	var evs protoreflect.EnumValueDescriptors
 	if k == protoreflect.EnumKind {
-		// If the enum is declared within the same file, be careful not to
-		// blindly call the Values method, lest we bind ourselves in a deadlock.
-		if e, ok := ed.(*Enum); ok && e.L0.ParentFile == pf {
-			evs = &e.L2.Values
-		} else {
-			evs = ed.Values()
-		}
-
 		// If we are unable to resolve the enum dependency, use a placeholder
 		// enum value since we will not be able to parse the default value.
 		if ed.IsPlaceholder() && protoreflect.Name(b).IsValid() {
@@ -709,6 +719,7 @@ func unmarshalDefault(b []byte, k protoreflect.Kind, pf *File, ed protoreflect.E
 			ev := PlaceholderEnumValue(ed.FullName().Parent().Append(protoreflect.Name(b)))
 			return DefaultValue(v, ev)
 		}
+		evs = ed.Values()
 	}
 
 	v, ev, err := defval.Unmarshal(string(b), k, evs, defval.Descriptor)
@@ -751,10 +762,7 @@ func (dv *defaultValue) get(fd protoreflect.FieldDescriptor) protoreflect.Value 
 		case protoreflect.BytesKind:
 			return protoreflect.ValueOfBytes(nil)
 		case protoreflect.EnumKind:
-			if evs := fd.Enum().Values(); evs.Len() > 0 {
-				return protoreflect.ValueOfEnum(evs.Get(0).Number())
-			}
-			return protoreflect.ValueOfEnum(0)
+			return protoreflect.ValueOfEnum(FirstEnumNumber(fd.Enum()))
 		}
 	}
 
