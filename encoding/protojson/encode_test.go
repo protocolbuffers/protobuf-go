@@ -7,6 +7,7 @@ package protojson_test
 import (
 	"bytes"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -2936,4 +2937,98 @@ func TestMarshalInvalidEnumValueOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMarshalRecursionLimit(t *testing.T) {
+	tests := []struct {
+		name    string
+		mo      protojson.MarshalOptions
+		input   proto.Message
+		wantErr string
+	}{
+		{name: "nested_messages_at_limit", input: nestedMessages(100)},
+		{name: "nested_messages_exceed_limit", input: nestedMessages(101), wantErr: "exceeded max recursion depth"},
+		{name: "nested_any_at_limit", input: nestedAny(t, 100)},
+		{name: "nested_any_exceed_limit", input: nestedAny(t, 101), wantErr: "exceeded max recursion depth"},
+		{name: "shared_budget_message_and_any", input: &pb2.KnownTypes{OptAny: nestedAny(t, 100)}, wantErr: "exceeded max recursion depth"},
+		{name: "any_deep_binary_payload", input: wrapAny(t, "type.googleapis.com/pb2.Nested", nestedMessages(301)), wantErr: "exceeded maximum recursion depth"},
+		{name: "any_struct_at_limit", input: wrapAny(t, "type.googleapis.com/google.protobuf.Struct", nestedStruct(99))},
+		{name: "any_struct_exceed_limit", input: wrapAny(t, "type.googleapis.com/google.protobuf.Struct", nestedStruct(100)), wantErr: "recursion depth"},
+		{name: "list_value_at_limit", mo: protojson.MarshalOptions{RecursionLimit: 4}, input: nestedListValue(4)},
+		{name: "custom_limit_raised", mo: protojson.MarshalOptions{RecursionLimit: 150}, input: nestedAny(t, 150)},
+		{name: "negative_limit_nil", mo: protojson.MarshalOptions{RecursionLimit: -1}, wantErr: "exceeded max recursion depth"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := tc.mo.Marshal(tc.input)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Marshal(%s) error = %v, want nil", tc.name, err)
+				}
+				dst := tc.input.ProtoReflect().Type().New().Interface()
+				if err := (protojson.UnmarshalOptions{RecursionLimit: tc.mo.RecursionLimit}).Unmarshal(b, dst); err != nil {
+					t.Errorf("Unmarshal(%s) error = %v, want nil", tc.name, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("Marshal(%s) error = %v, want substring %q", tc.name, err, tc.wantErr)
+			}
+		})
+	}
+
+	if got := protojson.Format(nestedAny(t, 101)); got != "" {
+		t.Errorf("Format(nestedAny(101)) = %q, want empty string", got)
+	}
+}
+
+func nestedMessages(depth int) *pb2.Nested {
+	root := &pb2.Nested{}
+	cur := root
+	for i := 1; i < depth; i++ {
+		cur.OptNested = &pb2.Nested{}
+		cur = cur.OptNested
+	}
+	return root
+}
+
+func nestedAny(t *testing.T, depth int) *anypb.Any {
+	t.Helper()
+	cur := &anypb.Any{}
+	for i := 1; i < depth; i++ {
+		cur = wrapAny(t, "type.googleapis.com/google.protobuf.Any", cur)
+	}
+	return cur
+}
+
+func wrapAny(t *testing.T, typeURL string, m proto.Message) *anypb.Any {
+	t.Helper()
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatalf("proto.Marshal(%s) failed: %v", typeURL, err)
+	}
+	return &anypb.Any{TypeUrl: typeURL, Value: b}
+}
+
+func nestedStruct(depth int) *structpb.Struct {
+	root := &structpb.Struct{}
+	cur := root
+	for i := 1; i < depth; i++ {
+		next := &structpb.Struct{}
+		cur.Fields = map[string]*structpb.Value{"a": structpb.NewStructValue(next)}
+		cur = next
+	}
+	return root
+}
+
+func nestedListValue(depth int) *structpb.ListValue {
+	root := &structpb.ListValue{}
+	cur := root
+	for i := 1; i < depth; i++ {
+		next := &structpb.ListValue{}
+		cur.Values = []*structpb.Value{structpb.NewListValue(next)}
+		cur = next
+	}
+	return root
 }

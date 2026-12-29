@@ -108,6 +108,10 @@ type MarshalOptions struct {
 		protoregistry.ExtensionTypeResolver
 		protoregistry.MessageTypeResolver
 	}
+
+	// RecursionLimit limits how deeply messages may be nested.
+	// If zero, a default limit is applied.
+	RecursionLimit int
 }
 
 // Format formats the message as a string.
@@ -147,6 +151,12 @@ func (o MarshalOptions) marshal(b []byte, m proto.Message) ([]byte, error) {
 	}
 	if o.Resolver == nil {
 		o.Resolver = protoregistry.GlobalTypes
+	}
+	if o.RecursionLimit == 0 {
+		o.RecursionLimit = defaultRecursionLimit
+	}
+	if o.RecursionLimit < 0 {
+		return nil, errors.New("exceeded max recursion depth")
 	}
 
 	internalEnc, err := json.NewEncoder(b, o.Indent)
@@ -233,6 +243,10 @@ func (m unpopulatedFieldRanger) Range(f func(protoreflect.FieldDescriptor, proto
 // If the typeURL is non-empty, then a synthetic "@type" field is injected
 // containing the URL as the value.
 func (e encoder) marshalMessage(m protoreflect.Message, typeURL string) error {
+	e.opts.RecursionLimit--
+	if e.opts.RecursionLimit < 0 {
+		return errors.New("exceeded max recursion depth")
+	}
 	if !flags.ProtoLegacy && messageset.IsMessageSet(m.Descriptor()) {
 		return errors.New("no support for proto1 MessageSets")
 	}
