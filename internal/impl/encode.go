@@ -116,16 +116,16 @@ func (mi *MessageInfo) sizePointerSlow(p pointer, opts marshalOptions) (size int
 		}
 	}
 	if mi.sizecacheOffset.IsValid() {
-		if size > (math.MaxInt32 - 1) {
-			// The size is too large for the int32 sizecache field.
-			// We will need to recompute the size when encoding;
-			// unfortunately expensive, but better than invalid output.
-			atomic.StoreInt32(p.Apply(mi.sizecacheOffset).Int32(), 0)
-		} else {
+		var want int32
+		if size <= (math.MaxInt32 - 1) {
 			// The size cache contains the size + 1, to allow the
 			// zero value to be invalid, while also allowing for a
 			// 0 size to be cached.
-			atomic.StoreInt32(p.Apply(mi.sizecacheOffset).Int32(), int32(size+1))
+			want = int32(size + 1)
+		}
+		scPtr := p.Apply(mi.sizecacheOffset).Int32()
+		if atomic.LoadInt32(scPtr) != want {
+			atomic.StoreInt32(scPtr, want)
 		}
 	}
 	return size
