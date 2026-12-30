@@ -335,17 +335,17 @@ func fieldInfoForMessage(fd protoreflect.FieldDescriptor, fs reflect.StructField
 
 	// TODO: Implement unsafe fast path?
 	fieldOffset := offsetOf(fs)
+	isPtr := ft.Kind() == reflect.Ptr
 	return fieldInfo{
 		fieldDesc: fd,
 		has: func(p pointer) bool {
 			if p.IsNil() {
 				return false
 			}
-			rv := p.Apply(fieldOffset).AsValueOf(fs.Type).Elem()
-			if fs.Type.Kind() != reflect.Ptr {
-				return !rv.IsZero()
+			if isPtr {
+				return !p.Apply(fieldOffset).Elem().IsNil()
 			}
-			return !rv.IsNil()
+			return !p.Apply(fieldOffset).AsValueOf(fs.Type).Elem().IsZero()
 		},
 		clear: func(p pointer) {
 			rv := p.Apply(fieldOffset).AsValueOf(fs.Type).Elem()
@@ -361,13 +361,13 @@ func fieldInfoForMessage(fd protoreflect.FieldDescriptor, fs reflect.StructField
 		set: func(p pointer, v protoreflect.Value) {
 			rv := p.Apply(fieldOffset).AsValueOf(fs.Type).Elem()
 			rv.Set(conv.GoValueOf(v))
-			if fs.Type.Kind() == reflect.Ptr && rv.IsNil() {
+			if isPtr && rv.IsNil() {
 				panic(fmt.Sprintf("field %v has invalid nil pointer", fd.FullName()))
 			}
 		},
 		mutable: func(p pointer) protoreflect.Value {
 			rv := p.Apply(fieldOffset).AsValueOf(fs.Type).Elem()
-			if fs.Type.Kind() == reflect.Ptr && rv.IsNil() {
+			if isPtr && rv.IsNil() {
 				rv.Set(conv.GoValueOf(conv.New()))
 			}
 			return conv.PBValueOf(rv)

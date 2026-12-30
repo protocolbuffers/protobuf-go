@@ -167,8 +167,7 @@ func (mi *MessageInfo) makeExtensionFieldsFunc(t reflect.Type, si structInfo) {
 			if p.IsNil() {
 				return (*extensionMap)(nil)
 			}
-			v := p.Apply(si.extensionOffset).AsValueOf(extensionFieldsType)
-			return (*extensionMap)(v.Interface().(*map[int32]ExtensionField))
+			return (*extensionMap)(p.Apply(si.extensionOffset).Extensions())
 		}
 	} else {
 		mi.extensionMap = func(pointer) *extensionMap {

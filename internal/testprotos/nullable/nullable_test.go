@@ -28,6 +28,27 @@ func Test(t *testing.T) {
 	}
 }
 
+func TestNonNullableMessageHas(t *testing.T) {
+	nilRef := protoimpl.X.ProtoMessageV2Of((*Proto2)(nil)).ProtoReflect()
+	fd := nilRef.Descriptor().Fields().ByName("optional_message")
+	if nilRef.Has(fd) {
+		t.Errorf("nil Proto2.Has(%v) = true, want false", fd.Name())
+	}
+	m := &Proto2{}
+	rm := protoimpl.X.ProtoMessageV2Of(m).ProtoReflect()
+	if rm.Has(fd) {
+		t.Errorf("zero Proto2.Has(%v) = true, want false", fd.Name())
+	}
+	m.OptionalMessage.Deprecated = proto.Bool(true)
+	if !rm.Has(fd) {
+		t.Errorf("populated Proto2.Has(%v) = false, want true", fd.Name())
+	}
+	rm.Clear(fd)
+	if rm.Has(fd) {
+		t.Errorf("cleared Proto2.Has(%v) = true, want false", fd.Name())
+	}
+}
+
 var methodTestProtos = []protoreflect.MessageType{
 	protoimpl.X.ProtoMessageV2Of((*Methods)(nil)).ProtoReflect().Type(),
 }
