@@ -18,8 +18,14 @@ import (
 // EnforceUTF8 reports whether to enforce strict UTF-8 validation.
 func EnforceUTF8(fd protoreflect.FieldDescriptor) bool {
 	if flags.ProtoLegacy || fd.Syntax() == protoreflect.Editions {
-		if fd, ok := fd.(interface{ EnforceUTF8() bool }); ok {
-			return fd.EnforceUTF8()
+		// An extension type descriptor only wraps the plain descriptor, so it
+		// does not carry the EnforceUTF8 pseudo-internal API itself.
+		d := fd
+		if xtd, ok := d.(protoreflect.ExtensionTypeDescriptor); ok {
+			d = xtd.Descriptor()
+		}
+		if d, ok := d.(interface{ EnforceUTF8() bool }); ok {
+			return d.EnforceUTF8()
 		}
 	}
 	return fd.Syntax() == protoreflect.Proto3
