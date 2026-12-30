@@ -279,7 +279,7 @@ State:
 			} else {
 				var n int
 				tag, n = protowire.ConsumeVarint(b)
-				if n < 0 {
+				if n < 0 || n > 5 {
 					return out, ValidationInvalid
 				}
 				b = b[n:]

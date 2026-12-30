@@ -155,7 +155,7 @@ func (mi *MessageInfo) unmarshalPointerEager(b []byte, p pointer, groupTag proto
 		} else {
 			var n int
 			tag, n = protowire.ConsumeVarint(b)
-			if n < 0 {
+			if n < 0 || n > 5 {
 				return out, errDecode
 			}
 			b = b[n:]

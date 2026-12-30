@@ -142,7 +142,7 @@ func (f *ExtensionField) lazyInit() {
 			} else {
 				var n int
 				tag, n = protowire.ConsumeVarint(b)
-				if n < 0 {
+				if n < 0 || n > 5 {
 					panic(errors.New("bad tag in lazy extension decoding"))
 				}
 				b = b[n:]
