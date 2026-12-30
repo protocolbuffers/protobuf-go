@@ -547,6 +547,32 @@ var testValidMessages = []testProto{
 	},
 
 	{
+		desc: "repeated fields (interleaved)",
+		decodeTo: makeMessages(protobuild.Message{
+			"repeated_int32":          []int32{1, 2, 3},
+			"repeated_string":         []string{"a", "b", "c"},
+			"repeated_nested_message": []protobuild.Message{{"a": 1}, {"a": 2}, {"a": 3}},
+		}),
+		wire: protopack.Message{
+			protopack.Tag{Number: 31, Type: protopack.VarintType}, protopack.Varint(1),
+			protopack.Tag{Number: 44, Type: protopack.BytesType}, protopack.String("a"),
+			protopack.Tag{Number: 48, Type: protopack.BytesType}, protopack.LengthPrefix(protopack.Message{
+				protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(1),
+			}),
+			protopack.Tag{Number: 31, Type: protopack.VarintType}, protopack.Varint(2),
+			protopack.Tag{Number: 31, Type: protopack.VarintType}, protopack.Varint(3),
+			protopack.Tag{Number: 44, Type: protopack.BytesType}, protopack.String("b"),
+			protopack.Tag{Number: 44, Type: protopack.BytesType}, protopack.String("c"),
+			protopack.Tag{Number: 48, Type: protopack.BytesType}, protopack.LengthPrefix(protopack.Message{
+				protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(2),
+			}),
+			protopack.Tag{Number: 48, Type: protopack.BytesType}, protopack.LengthPrefix(protopack.Message{
+				protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(3),
+			}),
+		}.Marshal(),
+	},
+
+	{
 		desc: "repeated messages",
 		decodeTo: makeMessages(protobuild.Message{
 			"repeated_nested_message": []protobuild.Message{

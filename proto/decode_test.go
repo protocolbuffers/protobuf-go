@@ -23,6 +23,7 @@ import (
 	testpb "google.golang.org/protobuf/internal/testprotos/test"
 	test3pb "google.golang.org/protobuf/internal/testprotos/test3"
 	testeditionspb "google.golang.org/protobuf/internal/testprotos/testeditions"
+	testopaquepb "google.golang.org/protobuf/internal/testprotos/testeditions/testeditions_opaque"
 )
 
 func TestDecode(t *testing.T) {
@@ -234,6 +235,52 @@ func TestDecodeMapKeyIncompatibleWireType(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestDecodeRepeatedCapacity checks that unmarshal allocates the slice of a
+// repeated field once for the run of its elements on the wire, instead of
+// growing it as each element is appended.
+func TestDecodeRepeatedCapacity(t *testing.T) {
+	const n = 17 // not a power of two, so growing the slices would leave spare capacity
+	m := &testopaquepb.TestAllTypes{}
+	if err := proto.Unmarshal(repeatedFieldRuns(n), m); err != nil {
+		t.Fatalf("Unmarshal(%T) error: %v", m, err)
+	}
+	for _, tt := range []struct {
+		field string
+		got   any // the decoded slice
+	}{
+		{"RepeatedInt32", m.GetRepeatedInt32()},
+		{"RepeatedString", m.GetRepeatedString()},
+		{"RepeatedBytes", m.GetRepeatedBytes()},
+		{"RepeatedNestedMessage", m.GetRepeatedNestedMessage()},
+	} {
+		s := reflect.ValueOf(tt.got)
+		// Appending all elements to a nil slice allocates it once.
+		wantCap := reflect.AppendSlice(reflect.Zero(s.Type()), s).Cap()
+		if s.Len() != n || s.Cap() != wantCap {
+			t.Errorf("after Unmarshal, %s has len %d, cap %d; want len %d, cap %d", tt.field, s.Len(), s.Cap(), n, wantCap)
+		}
+	}
+}
+
+// repeatedFieldRuns returns the wire encoding of a TestAllTypes message with n
+// elements in each of repeated_int32, repeated_string, repeated_bytes, and
+// repeated_nested_message, unpacked, and with the elements of each field in one
+// run.
+func repeatedFieldRuns(n int) []byte {
+	var wire protopack.Message
+	for _, elem := range []protopack.Message{
+		{protopack.Tag{Number: 31, Type: protopack.VarintType}, protopack.Varint(1)},
+		{protopack.Tag{Number: 44, Type: protopack.BytesType}, protopack.String("a")},
+		{protopack.Tag{Number: 45, Type: protopack.BytesType}, protopack.Bytes("a")},
+		{protopack.Tag{Number: 48, Type: protopack.BytesType}, protopack.LengthPrefix{}},
+	} {
+		for range n {
+			wire = append(wire, elem...)
+		}
+	}
+	return wire.Marshal()
 }
 
 func build(m proto.Message, opts ...buildOpt) proto.Message {

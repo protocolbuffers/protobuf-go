@@ -14,7 +14,62 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/internal/protolazy"
 	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/testing/protopack"
 )
+
+func TestCountRun(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		wire protopack.Message // countRun gets the input after the first field
+		want int
+	}{
+		{"single", protopack.Message{protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(1)}, 1},
+		{"varint", protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(1),
+			protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(300),
+			protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(-1),
+		}, 3},
+		{"fixed32", protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.Fixed32Type}, protopack.Uint32(1),
+			protopack.Tag{Number: 1, Type: protopack.Fixed32Type}, protopack.Uint32(2),
+		}, 2},
+		{"fixed64", protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.Fixed64Type}, protopack.Uint64(1),
+			protopack.Tag{Number: 1, Type: protopack.Fixed64Type}, protopack.Uint64(2),
+		}, 2},
+		{"bytes", protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.BytesType}, protopack.String("a"),
+			protopack.Tag{Number: 1, Type: protopack.BytesType}, protopack.String(""),
+		}, 2},
+		{"two_byte_tag", protopack.Message{
+			protopack.Tag{Number: 100, Type: protopack.VarintType}, protopack.Varint(1),
+			protopack.Tag{Number: 100, Type: protopack.VarintType}, protopack.Varint(2),
+		}, 2},
+		{"other_number", protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(1),
+			protopack.Tag{Number: 2, Type: protopack.VarintType}, protopack.Varint(2),
+			protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(3),
+		}, 1},
+		{"other_wire_type", protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(1),
+			protopack.Tag{Number: 1, Type: protopack.Fixed64Type}, protopack.Uint64(2),
+		}, 1},
+		{"truncated_tag", protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.VarintType}, protopack.Varint(1),
+			protopack.Raw{0x80},
+		}, 1},
+		{"truncated_value", protopack.Message{
+			protopack.Tag{Number: 1, Type: protopack.BytesType}, protopack.String("a"),
+			protopack.Tag{Number: 1, Type: protopack.BytesType}, protopack.Raw{1},
+		}, 1},
+	} {
+		b := tt.wire.Marshal()
+		num, typ, n := protowire.ConsumeField(b)
+		if got := countRun(b[n:], num, typ); got != tt.want {
+			t.Errorf("%s: countRun(%x, %v, %v) = %v, want %v", tt.name, b[n:], num, typ, got, tt.want)
+		}
+	}
+}
 
 func TestUnmarshalPointerGroupNotLazy(t *testing.T) {
 	type msg struct {

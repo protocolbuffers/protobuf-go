@@ -216,6 +216,9 @@ func consumeBoolSlice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldInf
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.growBoolSlice(countRun(b[n:], f.num, wtyp))
+	}
 	*sp = append(*sp, protowire.DecodeBool(v))
 	out.n = n
 	return out, nil
@@ -795,6 +798,9 @@ func consumeInt32Slice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldIn
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.growInt32Slice(countRun(b[n:], f.num, wtyp))
+	}
 	*sp = append(*sp, int32(v))
 	out.n = n
 	return out, nil
@@ -1209,6 +1215,9 @@ func consumeSint32Slice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldI
 	}
 	if n < 0 {
 		return out, errDecode
+	}
+	if s := *sp; len(s) == cap(s) {
+		p.growInt32Slice(countRun(b[n:], f.num, wtyp))
 	}
 	*sp = append(*sp, int32(protowire.DecodeZigZag(v&math.MaxUint32)))
 	out.n = n
@@ -1625,6 +1634,9 @@ func consumeUint32Slice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldI
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.growUint32Slice(countRun(b[n:], f.num, wtyp))
+	}
 	*sp = append(*sp, uint32(v))
 	out.n = n
 	return out, nil
@@ -2039,6 +2051,9 @@ func consumeInt64Slice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldIn
 	}
 	if n < 0 {
 		return out, errDecode
+	}
+	if s := *sp; len(s) == cap(s) {
+		p.growInt64Slice(countRun(b[n:], f.num, wtyp))
 	}
 	*sp = append(*sp, int64(v))
 	out.n = n
@@ -2455,6 +2470,9 @@ func consumeSint64Slice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldI
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.growInt64Slice(countRun(b[n:], f.num, wtyp))
+	}
 	*sp = append(*sp, protowire.DecodeZigZag(v))
 	out.n = n
 	return out, nil
@@ -2870,6 +2888,9 @@ func consumeUint64Slice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldI
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.growUint64Slice(countRun(b[n:], f.num, wtyp))
+	}
 	*sp = append(*sp, v)
 	out.n = n
 	return out, nil
@@ -3237,6 +3258,9 @@ func consumeSfixed32Slice(b []byte, p pointer, wtyp protowire.Type, f *coderFiel
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.growInt32Slice(countRun(b[n:], f.num, wtyp))
+	}
 	*sp = append(*sp, int32(v))
 	out.n = n
 	return out, nil
@@ -3556,6 +3580,9 @@ func consumeFixed32Slice(b []byte, p pointer, wtyp protowire.Type, f *coderField
 	v, n := protowire.ConsumeFixed32(b)
 	if n < 0 {
 		return out, errDecode
+	}
+	if s := *sp; len(s) == cap(s) {
+		p.growUint32Slice(countRun(b[n:], f.num, wtyp))
 	}
 	*sp = append(*sp, v)
 	out.n = n
@@ -3877,6 +3904,9 @@ func consumeFloatSlice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldIn
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.growFloat32Slice(countRun(b[n:], f.num, wtyp))
+	}
 	*sp = append(*sp, math.Float32frombits(v))
 	out.n = n
 	return out, nil
@@ -4196,6 +4226,9 @@ func consumeSfixed64Slice(b []byte, p pointer, wtyp protowire.Type, f *coderFiel
 	v, n := protowire.ConsumeFixed64(b)
 	if n < 0 {
 		return out, errDecode
+	}
+	if s := *sp; len(s) == cap(s) {
+		p.growInt64Slice(countRun(b[n:], f.num, wtyp))
 	}
 	*sp = append(*sp, int64(v))
 	out.n = n
@@ -4517,6 +4550,9 @@ func consumeFixed64Slice(b []byte, p pointer, wtyp protowire.Type, f *coderField
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.growUint64Slice(countRun(b[n:], f.num, wtyp))
+	}
 	*sp = append(*sp, v)
 	out.n = n
 	return out, nil
@@ -4836,6 +4872,9 @@ func consumeDoubleSlice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldI
 	v, n := protowire.ConsumeFixed64(b)
 	if n < 0 {
 		return out, errDecode
+	}
+	if s := *sp; len(s) == cap(s) {
+		p.growFloat64Slice(countRun(b[n:], f.num, wtyp))
 	}
 	*sp = append(*sp, math.Float64frombits(v))
 	out.n = n
@@ -5251,6 +5290,9 @@ func consumeStringSlice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldI
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.growStringSlice(countRun(b[n:], f.num, wtyp))
+	}
 	if opts.AliasStringsAndBytes() {
 		*sp = append(*sp, strs.UnsafeString(v))
 	} else {
@@ -5293,6 +5335,9 @@ func consumeStringSliceValidateUTF8(b []byte, p pointer, wtyp protowire.Type, f 
 		return out, errInvalidUTF8{}
 	}
 	sp := p.StringSlice()
+	if s := *sp; len(s) == cap(s) {
+		p.growStringSlice(countRun(b[n:], f.num, wtyp))
+	}
 	if opts.AliasStringsAndBytes() {
 		*sp = append(*sp, strs.UnsafeString(v))
 	} else {
@@ -5617,6 +5662,9 @@ func consumeBytesSlice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldIn
 	if n < 0 {
 		return out, errDecode
 	}
+	if s := *sp; len(s) == cap(s) {
+		p.growBytesSlice(countRun(b[n:], f.num, wtyp))
+	}
 	if opts.AliasStringsAndBytes() {
 		*sp = append(*sp, v[:len(v):len(v)])
 	} else {
@@ -5659,6 +5707,9 @@ func consumeBytesSliceValidateUTF8(b []byte, p pointer, wtyp protowire.Type, f *
 		return out, errInvalidUTF8{}
 	}
 	sp := p.BytesSlice()
+	if s := *sp; len(s) == cap(s) {
+		p.growBytesSlice(countRun(b[n:], f.num, wtyp))
+	}
 	if opts.AliasStringsAndBytes() {
 		*sp = append(*sp, v[:len(v):len(v)])
 	} else {
