@@ -251,3 +251,37 @@ func TestRange(t *testing.T) {
 		})
 	}
 }
+
+func nestedAny(depth int, leaf proto.Message) *anypb.Any {
+	m := leaf
+	for i := 0; i < depth; i++ {
+		m = &anypb.Any{
+			TypeUrl: "type.googleapis.com/" + string(m.ProtoReflect().Descriptor().FullName()),
+			Value:   mustMarshal(m),
+		}
+	}
+	return m.(*anypb.Any)
+}
+
+func TestRangeAnyRecursionLimit(t *testing.T) {
+	countAnyExpands := func(m proto.Message) int {
+		var n int
+		if err := Range(m.ProtoReflect(), func(p protopath.Values) error {
+			if p.Index(-1).Step.Kind() == protopath.AnyExpandStep {
+				n++
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("Range() error: %v", err)
+		}
+		return n
+	}
+
+	leaf := &newspb.KeyValueAttachment{Name: "leaf"}
+	if got := countAnyExpands(nestedAny(defaultRecursionLimit, leaf)); got != defaultRecursionLimit {
+		t.Errorf("Range(nestedAny(%d)) expanded %d Any messages, want %d", defaultRecursionLimit, got, defaultRecursionLimit)
+	}
+	if got := countAnyExpands(nestedAny(defaultRecursionLimit+10, leaf)); got != defaultRecursionLimit {
+		t.Errorf("Range(nestedAny(%d)) expanded %d Any messages, want %d", defaultRecursionLimit+10, got, defaultRecursionLimit)
+	}
+}

@@ -28,6 +28,10 @@ var (
 	Terminate = errors.New("terminate range operation")
 )
 
+// defaultRecursionLimit is the shared budget for nested messages and
+// google.protobuf.Any expansions during a traversal.
+const defaultRecursionLimit = 100
+
 // Range performs a depth-first traversal over reachable values in a message.
 //
 // See [Options.Range] for details.
@@ -111,7 +115,7 @@ func (o Options) Range(m protoreflect.Message, push, pop func(protopath.Values) 
 		err = amendError(err, push(*p))
 	}
 	if err == nil {
-		err = o.rangeMessage(p, m, push, pop)
+		err = o.rangeMessage(p, m, defaultRecursionLimit, push, pop)
 	}
 	if pop != nil {
 		err = amendError(err, pop(*p))
@@ -124,9 +128,12 @@ func (o Options) Range(m protoreflect.Message, push, pop func(protopath.Values) 
 	return err
 }
 
-func (o Options) rangeMessage(p *protopath.Values, m protoreflect.Message, push, pop func(protopath.Values) error) (err error) {
-	if ok, err := o.rangeAnyMessage(p, m, push, pop); ok {
+func (o Options) rangeMessage(p *protopath.Values, m protoreflect.Message, depth int, push, pop func(protopath.Values) error) (err error) {
+	if ok, err := o.rangeAnyMessage(p, m, depth, push, pop); ok {
 		return err
+	}
+	if depth > 0 {
+		depth--
 	}
 
 	fieldOrder := order.AnyFieldOrder
@@ -141,11 +148,11 @@ func (o Options) rangeMessage(p *protopath.Values, m protoreflect.Message, push,
 		if err == nil {
 			switch {
 			case fd.IsMap():
-				err = o.rangeMap(p, fd, v.Map(), push, pop)
+				err = o.rangeMap(p, fd, v.Map(), depth, push, pop)
 			case fd.IsList():
-				err = o.rangeList(p, fd, v.List(), push, pop)
+				err = o.rangeList(p, fd, v.List(), depth, push, pop)
 			case fd.Message() != nil:
-				err = o.rangeMessage(p, v.Message(), push, pop)
+				err = o.rangeMessage(p, v.Message(), depth, push, pop)
 			}
 		}
 		if pop != nil {
@@ -172,9 +179,13 @@ func (o Options) rangeMessage(p *protopath.Values, m protoreflect.Message, push,
 	return err
 }
 
-func (o Options) rangeAnyMessage(p *protopath.Values, m protoreflect.Message, push, pop func(protopath.Values) error) (ok bool, err error) {
+func (o Options) rangeAnyMessage(p *protopath.Values, m protoreflect.Message, depth int, push, pop func(protopath.Values) error) (ok bool, err error) {
 	md := m.Descriptor()
 	if md.FullName() != "google.protobuf.Any" {
+		return false, nil
+	}
+	if depth <= 0 {
+		// Out of recursion budget, so treat this as a normal message type.
 		return false, nil
 	}
 
@@ -189,9 +200,10 @@ func (o Options) rangeAnyMessage(p *protopath.Values, m protoreflect.Message, pu
 	// Unmarshal the raw encoded message value into a structured message value.
 	m2 := mt.New()
 	errUnmarshal := proto.UnmarshalOptions{
-		Merge:        true,
-		AllowPartial: true,
-		Resolver:     o.Resolver,
+		Merge:          true,
+		AllowPartial:   true,
+		Resolver:       o.Resolver,
+		RecursionLimit: depth,
 	}.Unmarshal(val, m2.Interface())
 	if errUnmarshal != nil {
 		// If the the underlying message cannot be unmarshaled,
@@ -213,7 +225,7 @@ func (o Options) rangeAnyMessage(p *protopath.Values, m protoreflect.Message, pu
 		err = amendError(err, push(*p))
 	}
 	if err == nil {
-		err = o.rangeMessage(p, m2, push, pop)
+		err = o.rangeMessage(p, m2, depth-1, push, pop)
 	}
 	if pop != nil {
 		err = amendError(err, pop(*p))
@@ -240,7 +252,7 @@ func (o Options) rangeAnyMessage(p *protopath.Values, m protoreflect.Message, pu
 	return true, err
 }
 
-func (o Options) rangeList(p *protopath.Values, fd protoreflect.FieldDescriptor, ls protoreflect.List, push, pop func(protopath.Values) error) (err error) {
+func (o Options) rangeList(p *protopath.Values, fd protoreflect.FieldDescriptor, ls protoreflect.List, depth int, push, pop func(protopath.Values) error) (err error) {
 	for i := 0; i < ls.Len() && err == nil; i++ {
 		v := ls.Get(i)
 		pushStep(p, protopath.ListIndex(i), v)
@@ -248,7 +260,7 @@ func (o Options) rangeList(p *protopath.Values, fd protoreflect.FieldDescriptor,
 			err = amendError(err, push(*p))
 		}
 		if err == nil && fd.Message() != nil {
-			err = o.rangeMessage(p, v.Message(), push, pop)
+			err = o.rangeMessage(p, v.Message(), depth, push, pop)
 		}
 		if pop != nil {
 			err = amendError(err, pop(*p))
@@ -262,7 +274,7 @@ func (o Options) rangeList(p *protopath.Values, fd protoreflect.FieldDescriptor,
 	return err
 }
 
-func (o Options) rangeMap(p *protopath.Values, fd protoreflect.FieldDescriptor, ms protoreflect.Map, push, pop func(protopath.Values) error) (err error) {
+func (o Options) rangeMap(p *protopath.Values, fd protoreflect.FieldDescriptor, ms protoreflect.Map, depth int, push, pop func(protopath.Values) error) (err error) {
 	keyOrder := order.AnyKeyOrder
 	if o.Stable {
 		keyOrder = order.GenericKeyOrder
@@ -273,7 +285,7 @@ func (o Options) rangeMap(p *protopath.Values, fd protoreflect.FieldDescriptor, 
 			err = amendError(err, push(*p))
 		}
 		if err == nil && fd.MapValue().Message() != nil {
-			err = o.rangeMessage(p, v.Message(), push, pop)
+			err = o.rangeMessage(p, v.Message(), depth, push, pop)
 		}
 		if pop != nil {
 			err = amendError(err, pop(*p))

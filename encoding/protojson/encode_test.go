@@ -2937,3 +2937,82 @@ func TestMarshalInvalidEnumValueOptions(t *testing.T) {
 		})
 	}
 }
+
+func wrapAny(t *testing.T, m proto.Message) *anypb.Any {
+	t.Helper()
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatalf("proto.Marshal() error: %v", err)
+	}
+	return &anypb.Any{
+		TypeUrl: "type.googleapis.com/" + string(m.ProtoReflect().Descriptor().FullName()),
+		Value:   b,
+	}
+}
+
+func nestedAny(t *testing.T, depth int, leaf proto.Message) *anypb.Any {
+	t.Helper()
+	m := leaf
+	for i := 0; i < depth; i++ {
+		m = wrapAny(t, m)
+	}
+	return m.(*anypb.Any)
+}
+
+func nestedMessage(depth int) *pb2.Nested {
+	m := &pb2.Nested{OptString: proto.String("leaf")}
+	for i := 0; i < depth; i++ {
+		m = &pb2.Nested{OptNested: m}
+	}
+	return m
+}
+
+func TestMarshalAnyRecursionLimit(t *testing.T) {
+	leaf := &pb2.Scalars{OptInt32: proto.Int32(42)}
+
+	t.Run("at limit", func(t *testing.T) {
+		b, err := protojson.Marshal(nestedAny(t, 100, leaf))
+		if err != nil {
+			t.Fatalf("Marshal() error: %v", err)
+		}
+		if n := bytes.Count(b, []byte(`"@type":"type.googleapis.com/google.protobuf.Any"`)); n != 99 {
+			t.Errorf("Marshal(nestedAny(100)) expanded %d Any wrappers, want 99", n)
+		}
+		if !bytes.Contains(b, []byte(`"optInt32":42`)) {
+			t.Errorf("Marshal(nestedAny(100)) = %s, want fully expanded leaf", b)
+		}
+	})
+
+	t.Run("exceeds limit", func(t *testing.T) {
+		if _, err := protojson.Marshal(nestedAny(t, 101, leaf)); err == nil {
+			t.Error("Marshal(nestedAny(101)) = nil error, want recursion depth error")
+		}
+	})
+
+	t.Run("counts outer message fields", func(t *testing.T) {
+		// Outer OptAny field consumes 1 level of the 100-level shared recursion budget.
+		if _, err := protojson.Marshal(&pb2.KnownTypes{OptAny: nestedAny(t, 99, leaf)}); err != nil {
+			t.Errorf("Marshal(KnownTypes{nestedAny(99)}) error: %v", err)
+		}
+		if _, err := protojson.Marshal(&pb2.KnownTypes{OptAny: nestedAny(t, 100, leaf)}); err == nil {
+			t.Error("Marshal(KnownTypes{nestedAny(100)}) = nil error, want recursion depth error")
+		}
+	})
+
+	t.Run("deep message inside Any", func(t *testing.T) {
+		// 101 nested messages exceed the recursion limit handed to Unmarshal.
+		if _, err := protojson.Marshal(wrapAny(t, nestedMessage(100))); err == nil {
+			t.Error("Marshal(wrapAny(nestedMessage(100))) = nil error, want recursion depth error")
+		}
+	})
+
+	t.Run("deep non-Any unaffected", func(t *testing.T) {
+		b, err := protojson.Marshal(nestedMessage(110))
+		if err != nil {
+			t.Fatalf("Marshal() error: %v", err)
+		}
+		if !bytes.Contains(b, []byte(`"optString":"leaf"`)) {
+			t.Errorf("Marshal(nestedMessage(110)) = %s, missing leaf field", b)
+		}
+	})
+}
