@@ -132,10 +132,22 @@ func (e encoder) marshalAny(m protoreflect.Message) error {
 		return errors.New("%s: unable to resolve %q: %v", genid.Any_message_fullname, typeURL, err)
 	}
 
+	if e.opts.RecursionLimit <= 0 {
+		return errors.New("exceeded max recursion depth")
+	}
+
+	// Bound binary unmarshal depth to match the remaining JSON recursion budget.
+	// A google.protobuf.Struct of JSON depth D has binary wire depth up to 3*D
+	// (Struct -> fields map entry -> Value -> struct_value).
+	unmarshalLimit := math.MaxInt
+	if e.opts.RecursionLimit <= math.MaxInt/3 {
+		unmarshalLimit = e.opts.RecursionLimit * 3
+	}
 	em := emt.New()
 	err = proto.UnmarshalOptions{
-		AllowPartial: true, // never check required fields inside an Any
-		Resolver:     e.opts.Resolver,
+		AllowPartial:   true, // never check required fields inside an Any
+		Resolver:       e.opts.Resolver,
+		RecursionLimit: unmarshalLimit,
 	}.Unmarshal(valueVal.Bytes(), em.Interface())
 	if err != nil {
 		return errors.New("%s: unable to unmarshal %q: %v", genid.Any_message_fullname, typeURL, err)
@@ -145,6 +157,7 @@ func (e encoder) marshalAny(m protoreflect.Message) error {
 	// with corresponding custom JSON encoding of the embedded message as a
 	// field.
 	if marshal := wellKnownTypeMarshaler(emt.Descriptor().FullName()); marshal != nil {
+		e.opts.RecursionLimit--
 		e.StartObject()
 		defer e.EndObject()
 
@@ -489,10 +502,15 @@ func (e encoder) marshalKnownValue(m protoreflect.Message) error {
 	if fd == nil {
 		return errors.New("%s: none of the oneof fields is set", genid.Value_message_fullname)
 	}
-	if fd.Number() == genid.Value_NumberValue_field_number {
+	switch fd.Number() {
+	case genid.Value_NumberValue_field_number:
 		if v := m.Get(fd).Float(); math.IsNaN(v) || math.IsInf(v, 0) {
 			return errors.New("%s: invalid %v value", genid.Value_NumberValue_field_fullname, v)
 		}
+	case genid.Value_StructValue_field_number:
+		return e.marshalStruct(m.Get(fd).Message())
+	case genid.Value_ListValue_field_number:
+		return e.marshalListValue(m.Get(fd).Message())
 	}
 	return e.marshalSingular(m.Get(fd), fd)
 }
