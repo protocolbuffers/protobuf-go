@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/internal/encoding/messageset"
 	"google.golang.org/protobuf/internal/filedesc"
+	"google.golang.org/protobuf/internal/flags"
 	"google.golang.org/protobuf/internal/order"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	piface "google.golang.org/protobuf/runtime/protoiface"
@@ -150,5 +151,13 @@ func (mi *MessageInfo) makeOpaqueCoderMethods(t reflect.Type, si opaqueStructInf
 	}
 	if mi.methods.Equal == nil {
 		mi.methods.Equal = equal
+	}
+	if mi.GoReflectType != nil && mi.GoReflectType.Kind() == reflect.Ptr {
+		mi.elemType = mi.GoReflectType.Elem()
+		mi.elemSliceType = reflect.SliceOf(mi.elemType)
+		mi.elemSize = mi.elemType.Size()
+	}
+	if !mi.needsInitCheck {
+		mi.methods.Flags |= flags.SupportNoInitCheck
 	}
 }
