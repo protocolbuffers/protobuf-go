@@ -10,15 +10,18 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
+	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/internal/detrand"
 	"google.golang.org/protobuf/internal/filedesc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
 
@@ -948,5 +951,168 @@ func TestMapsAreNotDelimited(t *testing.T) {
 				t.Fatalf("map value field should have message kind, instead got %v", mapValField.Kind())
 			}
 		})
+	}
+}
+
+type noopFiles struct{ *protoregistry.Files }
+
+func (noopFiles) RegisterFile(protoreflect.FileDescriptor) error { return nil }
+
+func TestLazyEnumInit(t *testing.T) {
+	mustBuild := func(t *testing.T, reg *protoregistry.Files, text string) (*filedesc.File, *descriptorpb.FileDescriptorProto) {
+		t.Helper()
+		pb := new(descriptorpb.FileDescriptorProto)
+		if err := prototext.Unmarshal([]byte(text), pb); err != nil {
+			t.Fatalf("prototext.Unmarshal: %v", err)
+		}
+		raw, err := proto.Marshal(pb)
+		if err != nil {
+			t.Fatalf("proto.Marshal: %v", err)
+		}
+		b := filedesc.Builder{RawDescriptor: raw, FileRegistry: noopFiles{}}
+		if reg != nil {
+			b.FileRegistry = reg
+		}
+		return b.Build().File.(*filedesc.File), pb
+	}
+
+	const baseText = `syntax:"proto2" name:"lazy_base.proto" package:"lazytest"
+		enum_type:[
+			{name:"ENeg" options:{deprecated:true} value:[{name:"NEG_FIRST" number:-5},{name:"NEG_ZERO" number:0}] reserved_name:["OLD_VAL"] reserved_range:[{start:10 end:20}]},
+			{name:"EEmpty"}, {name:"EDef" value:[{name:"DEF_A" number:1},{name:"DEF_B" number:7}]},
+			{name:"ECross" value:[{name:"CROSS_A" number:2},{name:"CROSS_B" number:9}]},
+			{name:"EExt" value:[{name:"EXT_A" number:3},{name:"EXT_B" number:11}]},
+			{name:"EOmit" value:[{number:0}]}, {name:"EBlank" value:[{name:"" number:0}]}, {name:"EDot" value:[{name:"a.b" number:0}]}
+		]
+		message_type:[{name:"M" extension_range:[{start:100 end:200}]
+			nested_type:[{name:"Inner" enum_type:[{name:"Deep" value:[{name:"D_FIRST" number:42},{name:"D_SECOND" number:43}]}]}]
+			field:[
+				{name:"f_neg" number:1 label:LABEL_OPTIONAL type:TYPE_ENUM type_name:".lazytest.ENeg"},
+				{name:"f_empty" number:2 label:LABEL_OPTIONAL type:TYPE_ENUM type_name:".lazytest.EEmpty"},
+				{name:"f_deep" number:3 label:LABEL_OPTIONAL type:TYPE_ENUM type_name:".lazytest.M.Inner.Deep"},
+				{name:"f_def" number:4 label:LABEL_OPTIONAL type:TYPE_ENUM type_name:".lazytest.EDef" default_value:"DEF_B"}
+			]
+		}]
+		extension:[{name:"ext_enum" extendee:".lazytest.M" number:101 label:LABEL_OPTIONAL type:TYPE_ENUM type_name:".lazytest.EExt" default_value:"EXT_B"}]`
+	const crossText = `syntax:"proto2" name:"lazy_cross.proto" package:"lazytest" dependency:["lazy_base.proto"]
+		message_type:[{name:"CrossMsg" field:[
+			{name:"f_neg" number:1 label:LABEL_OPTIONAL type:TYPE_ENUM type_name:".lazytest.ENeg"},
+			{name:"f_cross" number:2 label:LABEL_OPTIONAL type:TYPE_ENUM type_name:".lazytest.ECross" default_value:"CROSS_B"}
+		]}]`
+
+	reg := new(protoregistry.Files)
+	fdAll, basePB := mustBuild(t, nil, baseText)
+	basePB.EnumType = basePB.EnumType[:5]
+	rawBase, err := proto.Marshal(basePB)
+	if err != nil {
+		t.Fatalf("proto.Marshal: %v", err)
+	}
+	fd := filedesc.Builder{RawDescriptor: rawBase, FileRegistry: reg}.Build().File.(*filedesc.File)
+	crossFD, _ := mustBuild(t, reg, crossText)
+
+	eNeg, eEmpty := fd.Enums().ByName("ENeg").(*filedesc.Enum), fd.Enums().ByName("EEmpty").(*filedesc.Enum)
+	eDef := fd.Enums().ByName("EDef").(*filedesc.Enum)
+	eDeep := fd.Messages().ByName("M").Messages().ByName("Inner").Enums().ByName("Deep").(*filedesc.Enum)
+	for _, e := range []*filedesc.Enum{eNeg, eEmpty, eDef, eDeep} {
+		if e.L2 != nil {
+			t.Fatalf("%v.L2 != nil after Build", e.FullName())
+		}
+	}
+
+	fields, crossFields := fd.Messages().ByName("M").Fields(), crossFD.Messages().ByName("CrossMsg").Fields()
+	for _, tc := range []struct {
+		name      string
+		got, want protoreflect.EnumNumber
+	}{
+		{"f_neg", fields.ByName("f_neg").Default().Enum(), -5}, {"f_empty", fields.ByName("f_empty").Default().Enum(), 0},
+		{"f_deep", fields.ByName("f_deep").Default().Enum(), 42}, {"f_def", fields.ByName("f_def").Default().Enum(), 7},
+		{"cross_neg", crossFields.ByName("f_neg").Default().Enum(), -5}, {"cross_def", crossFields.ByName("f_cross").Default().Enum(), 9},
+		{"ext_enum", fd.Extensions().ByName("ext_enum").Default().Enum(), 11},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s.Default() = %v, want %v", tc.name, tc.got, tc.want)
+		}
+	}
+
+	pdFile, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
+		Syntax: proto.String("proto2"), Name: proto.String("pd.proto"), Package: proto.String("pd"),
+		EnumType: []*descriptorpb.EnumDescriptorProto{basePB.EnumType[0]},
+	}, nil)
+	if err != nil {
+		t.Fatalf("protodesc.NewFile: %v", err)
+	}
+	for _, tc := range []struct {
+		ed   protoreflect.EnumDescriptor
+		want protoreflect.EnumNumber
+	}{
+		{eNeg, -5}, {eEmpty, 0}, {eDeep, 42}, {eDef, 1}, {filedesc.PlaceholderEnum("lazytest.Ph"), 0}, {pdFile.Enums().Get(0), -5},
+	} {
+		if got := filedesc.FirstEnumNumber(tc.ed); got != tc.want {
+			t.Errorf("FirstEnumNumber(%v) = %v, want %v", tc.ed.FullName(), got, tc.want)
+		}
+	}
+	if names, ok := eNeg.RawValueNames(); !ok || len(names) != 2 || names[0] != "NEG_FIRST" || names[1] != "NEG_ZERO" {
+		t.Errorf("eNeg.RawValueNames() = (%v, %v)", names, ok)
+	}
+	if names, ok := eEmpty.RawValueNames(); !ok || len(names) != 0 {
+		t.Errorf("eEmpty.RawValueNames() = (%v, %v)", names, ok)
+	}
+	for _, bad := range []*filedesc.Enum{
+		fdAll.Enums().ByName("EOmit").(*filedesc.Enum),
+		fdAll.Enums().ByName("EBlank").(*filedesc.Enum),
+		fdAll.Enums().ByName("EDot").(*filedesc.Enum),
+		pdFile.Enums().Get(0).(*filedesc.Enum),
+	} {
+		if names, ok := bad.RawValueNames(); ok || names != nil {
+			t.Errorf("%v.RawValueNames() = (%v, %v), want (nil, false)", bad.FullName(), names, ok)
+		}
+	}
+	// Literally 0-byte EnumDescriptorProto stays raw, has 0 values, and conflicts over "".
+	fZero := filedesc.Builder{RawDescriptor: []byte{5<<3 | 2, 0}, FileRegistry: noopFiles{}}.Build().File.(*filedesc.File)
+	eZero := fZero.Enums().Get(0).(*filedesc.Enum)
+	if eZero.L2 != nil || eZero.Values().Len() != 0 || eZero.L2 == nil || fZero.L2 != nil {
+		t.Errorf("zero-byte enum state invalid: L2=%v fileL2=%v", eZero.L2, fZero.L2)
+	}
+	if err := new(protoregistry.Files).RegisterFile(fZero); err == nil || !strings.HasSuffix(err.Error(), "has a name conflict over ") {
+		t.Errorf("RegisterFile(zero-byte enum) = %v, want conflict over empty name", err)
+	}
+	for _, e := range []*filedesc.Enum{eNeg, eEmpty, eDeep} {
+		if e.L2 != nil {
+			t.Errorf("%v.L2 materialized prematurely", e.FullName())
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		check func(protoreflect.EnumDescriptor) bool
+	}{
+		{"Values", func(ed protoreflect.EnumDescriptor) bool { return ed.Values().ByNumber(-5).Name() == "NEG_FIRST" }},
+		{"Options", func(ed protoreflect.EnumDescriptor) bool {
+			return ed.Options().(*descriptorpb.EnumOptions).GetDeprecated()
+		}},
+		{"ReservedNames", func(ed protoreflect.EnumDescriptor) bool { return ed.ReservedNames().Has("OLD_VAL") }},
+		{"ReservedRanges", func(ed protoreflect.EnumDescriptor) bool { return ed.ReservedRanges().Has(15) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := filedesc.Builder{RawDescriptor: rawBase, FileRegistry: new(protoregistry.Files)}.Build().File.(*filedesc.File)
+			ed := f.Enums().ByName("ENeg").(*filedesc.Enum)
+			var wg sync.WaitGroup
+			for i := 0; i < 8; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if !tc.check(ed) {
+						t.Errorf("%s check failed", tc.name)
+					}
+				}()
+			}
+			wg.Wait()
+			if ed.L2 == nil || f.L2 != nil {
+				t.Fatalf("after %s: ENeg.L2=%v, ParentFile.L2=%v", tc.name, ed.L2, f.L2)
+			}
+		})
+	}
+	if got := protodesc.ToFileDescriptorProto(fd).GetEnumType(); len(got) != 5 || len(got[0].GetValue()) != 2 || got[0].GetValue()[0].GetNumber() != -5 {
+		t.Errorf("ToFileDescriptorProto lost enum values: %v", got)
 	}
 }

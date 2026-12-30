@@ -49,7 +49,7 @@ func (file *File) resolveMessages() {
 
 			// Default is resolved here since it depends on Enum being resolved.
 			if v := fd.L1.Default.val; v.IsValid() {
-				fd.L1.Default = unmarshalDefault(v.Bytes(), fd.L1.Kind, file, fd.L1.Enum)
+				fd.L1.Default = unmarshalDefault(v.Bytes(), fd.L1.Kind, fd.L1.Enum)
 			}
 		}
 	}
@@ -72,7 +72,7 @@ func (file *File) resolveExtensions() {
 
 		// Default is resolved here since it depends on Enum being resolved.
 		if v := xd.L2.Default.val; v.IsValid() {
-			xd.L2.Default = unmarshalDefault(v.Bytes(), xd.L1.Kind, file, xd.L2.Enum)
+			xd.L2.Default = unmarshalDefault(v.Bytes(), xd.L1.Kind, xd.L2.Enum)
 		}
 	}
 }
@@ -132,7 +132,7 @@ func (fd *File) unmarshalFull(b []byte) {
 	sb := getBuilder()
 	defer putBuilder(sb)
 
-	var enumIdx, messageIdx, extensionIdx, serviceIdx int
+	var messageIdx, extensionIdx, serviceIdx int
 	var rawOptions []byte
 	var optionImports []string
 	fd.L2 = new(FileL2)
@@ -160,9 +160,6 @@ func (fd *File) unmarshalFull(b []byte) {
 				fd.L2.Imports = append(fd.L2.Imports, protoreflect.FileImport{FileDescriptor: imp})
 			case genid.FileDescriptorProto_OptionDependency_field_number:
 				optionImports = append(optionImports, sb.MakeString(v))
-			case genid.FileDescriptorProto_EnumType_field_number:
-				fd.L1.Enums.List[enumIdx].unmarshalFull(v, sb)
-				enumIdx++
 			case genid.FileDescriptorProto_MessageType_field_number:
 				fd.L1.Messages.List[messageIdx].unmarshalFull(v, sb)
 				messageIdx++
@@ -203,9 +200,7 @@ func (fd *File) unmarshalFull(b []byte) {
 func (ed *Enum) unmarshalFull(b []byte, sb *strs.Builder) {
 	var rawValues [][]byte
 	var rawOptions []byte
-	if !ed.L1.eagerValues {
-		ed.L2 = new(EnumL2)
-	}
+	ed.L2 = new(EnumL2)
 	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
 		b = b[n:]
@@ -228,7 +223,7 @@ func (ed *Enum) unmarshalFull(b []byte, sb *strs.Builder) {
 			b = b[m:]
 		}
 	}
-	if !ed.L1.eagerValues && len(rawValues) > 0 {
+	if len(rawValues) > 0 {
 		ed.L2.Values.List = make([]EnumValue, len(rawValues))
 		for i, b := range rawValues {
 			ed.L2.Values.List[i].unmarshalFull(b, sb, ed.L0.ParentFile, ed, i)
@@ -296,7 +291,7 @@ func (vd *EnumValue) unmarshalFull(b []byte, sb *strs.Builder, pf *File, pd prot
 
 func (md *Message) unmarshalFull(b []byte, sb *strs.Builder) {
 	var rawFields, rawOneofs [][]byte
-	var enumIdx, messageIdx, extensionIdx int
+	var messageIdx, extensionIdx int
 	var rawOptions []byte
 	md.L2 = new(MessageL2)
 	for len(b) > 0 {
@@ -320,9 +315,6 @@ func (md *Message) unmarshalFull(b []byte, sb *strs.Builder) {
 				opts := md.L0.ParentFile.builder.optionsUnmarshaler(&descopts.ExtensionRange, rawOptions)
 				md.L2.ExtensionRanges.List = append(md.L2.ExtensionRanges.List, r)
 				md.L2.ExtensionRangeOptions = append(md.L2.ExtensionRangeOptions, opts)
-			case genid.DescriptorProto_EnumType_field_number:
-				md.L1.Enums.List[enumIdx].unmarshalFull(v, sb)
-				enumIdx++
 			case genid.DescriptorProto_NestedType_field_number:
 				md.L1.Messages.List[messageIdx].unmarshalFull(v, sb)
 				messageIdx++

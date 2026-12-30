@@ -93,15 +93,25 @@ type Files struct {
 	//
 	// Note that files are stored as a slice, since a package may contain
 	// multiple files. Only top-level declarations are registered.
-	// Note that enum values are in the top-level since that are in the same
-	// scope as the parent enum.
+	// Top-level enum values for raw-built files are mapped to their parent
+	// enum in enumValues so EnumValue descriptors are not constructed until
+	// first use.
 	descsByName map[protoreflect.FullName]any
 	filesByPath map[string][]protoreflect.FileDescriptor
 	numFiles    int
+
+	enumDescs  []protoreflect.EnumDescriptor
+	enumValues map[enumValueKey]uint32
+}
+
+type enumValueKey struct {
+	pkg  *packageDescriptor
+	name protoreflect.Name
 }
 
 type packageDescriptor struct {
-	files []protoreflect.FileDescriptor
+	files          []protoreflect.FileDescriptor
+	hasRawEnumVals bool
 }
 
 // RegisterFile registers the provided file descriptor.
@@ -133,7 +143,7 @@ func (r *Files) RegisterFile(file protoreflect.FileDescriptor) error {
 	}
 
 	for name := file.Package(); name != ""; name = name.Parent() {
-		switch prev := r.descsByName[name]; prev.(type) {
+		switch prev := r.lookup(name); prev.(type) {
 		case nil, *packageDescriptor:
 		default:
 			err := errors.New("file %q has a package name conflict over %v", file.Path(), name)
@@ -144,18 +154,57 @@ func (r *Files) RegisterFile(file protoreflect.FileDescriptor) error {
 			return err
 		}
 	}
+	pkg := file.Package()
+	p, _ := r.descsByName[pkg].(*packageDescriptor)
+	pkgHasRaw := p != nil && p.hasRawEnumVals
+	rawEnumNames := collectRawEnumNames(file.Enums(), pkg)
+
 	var err error
 	var hasConflict bool
-	rangeTopLevelDescriptors(file, func(d protoreflect.Descriptor) {
-		if prev := r.descsByName[d.FullName()]; prev != nil {
+	checkDesc := func(d protoreflect.Descriptor) {
+		name := d.FullName()
+		prev := r.descsByName[name]
+		if prev == nil && len(r.enumValues) > 0 {
+			if name.Parent() == pkg {
+				if pkgHasRaw && (pkg != "" || strings.IndexByte(string(name), '.') < 0) {
+					prev = r.findEnumValue(p, name.Name())
+				}
+			} else {
+				prev = r.lookupEnumValue(name)
+			}
+		}
+		if prev != nil {
 			hasConflict = true
-			err = errors.New("file %q has a name conflict over %v", file.Path(), d.FullName())
+			err = errors.New("file %q has a name conflict over %v", file.Path(), name)
 			err = amendErrorWithCaller(err, prev, file)
 			if r == GlobalFiles && ignoreConflict(d, err) {
 				err = nil
 			}
 		}
-	})
+	}
+	var checkRaw func(int, protoreflect.EnumDescriptor)
+	if rawEnumNames != nil {
+		checkRaw = func(i int, ed protoreflect.EnumDescriptor) {
+			var buf [256]byte
+			prefix := buf[:0]
+			if pkg != "" {
+				prefix = append(append(prefix, pkg...), '.')
+			}
+			for j := len(rawEnumNames[i]) - 1; j >= 0; j-- {
+				name := rawEnumNames[i][j]
+				full := append(prefix, name...)
+				prefix = full[:len(prefix)]
+				hit := r.descsByName[protoreflect.FullName(full)] != nil
+				if !hit && pkgHasRaw {
+					_, hit = r.enumValues[enumValueKey{p, name}]
+				}
+				if hit {
+					checkDesc(ed.Values().Get(j))
+				}
+			}
+		}
+	}
+	rangeTopLevelDescriptors(file, checkRaw, checkDesc)
 	if hasConflict {
 		return err
 	}
@@ -165,9 +214,27 @@ func (r *Files) RegisterFile(file protoreflect.FileDescriptor) error {
 			r.descsByName[name] = &packageDescriptor{}
 		}
 	}
-	p := r.descsByName[file.Package()].(*packageDescriptor)
+	p = r.descsByName[file.Package()].(*packageDescriptor)
 	p.files = append(p.files, file)
-	rangeTopLevelDescriptors(file, func(d protoreflect.Descriptor) {
+	var commitRaw func(int, protoreflect.EnumDescriptor)
+	if rawEnumNames != nil {
+		commitRaw = func(i int, ed protoreflect.EnumDescriptor) {
+			names := rawEnumNames[i]
+			if len(names) == 0 {
+				return
+			}
+			if r.enumValues == nil {
+				r.enumValues = make(map[enumValueKey]uint32)
+			}
+			idx := uint32(len(r.enumDescs))
+			r.enumDescs = append(r.enumDescs, ed)
+			for j := len(names) - 1; j >= 0; j-- {
+				r.enumValues[enumValueKey{p, names[j]}] = idx
+			}
+			p.hasRawEnumVals = true
+		}
+	}
+	rangeTopLevelDescriptors(file, commitRaw, func(d protoreflect.Descriptor) {
 		r.descsByName[d.FullName()] = d
 	})
 	r.filesByPath[path] = append(r.filesByPath[path], file)
@@ -258,11 +325,24 @@ func (r *Files) FindDescriptorByName(name protoreflect.FullName) (protoreflect.D
 				if d := d.Methods().ByName(suffix.Pop()); d != nil && d.FullName() == name {
 					return d, nil
 				}
+			case *packageDescriptor:
+				if d.hasRawEnumVals && suffix != "" && strings.IndexByte(string(suffix), '.') < 0 {
+					if vd := r.findEnumValue(d, protoreflect.Name(suffix)); vd != nil && vd.FullName() == name {
+						return vd, nil
+					}
+				}
 			}
 			return nil, NotFound
 		}
 		prefix = prefix.Parent()
 		suffix = nameSuffix(name[len(prefix)+len("."):])
+	}
+	if len(r.enumValues) > 0 && name != "" && strings.IndexByte(string(name), '.') < 0 {
+		if root, ok := r.descsByName[""].(*packageDescriptor); ok {
+			if vd := r.findEnumValue(root, protoreflect.Name(name)); vd != nil && vd.FullName() == name {
+				return vd, nil
+			}
+		}
 	}
 	return nil, NotFound
 }
@@ -402,12 +482,18 @@ func (r *Files) RangeFilesByPackage(name protoreflect.FullName, f func(protorefl
 }
 
 // rangeTopLevelDescriptors iterates over all top-level descriptors in a file
-// which will be directly entered into the registry.
-func rangeTopLevelDescriptors(fd protoreflect.FileDescriptor, f func(protoreflect.Descriptor)) {
+// which will be directly entered into the registry. If onEnum is non-nil, it
+// is called instead of ranging over each enum's values.
+func rangeTopLevelDescriptors(fd protoreflect.FileDescriptor, onEnum func(int, protoreflect.EnumDescriptor), f func(protoreflect.Descriptor)) {
 	eds := fd.Enums()
 	for i := eds.Len() - 1; i >= 0; i-- {
-		f(eds.Get(i))
-		vds := eds.Get(i).Values()
+		ed := eds.Get(i)
+		f(ed)
+		if onEnum != nil {
+			onEnum(i, ed)
+			continue
+		}
+		vds := ed.Values()
 		for i := vds.Len() - 1; i >= 0; i-- {
 			f(vds.Get(i))
 		}
@@ -424,6 +510,59 @@ func rangeTopLevelDescriptors(fd protoreflect.FileDescriptor, f func(protoreflec
 	for i := sds.Len() - 1; i >= 0; i-- {
 		f(sds.Get(i))
 	}
+}
+
+func collectRawEnumNames(eds protoreflect.EnumDescriptors, pkg protoreflect.FullName) [][]protoreflect.Name {
+	var rawEnumNames [][]protoreflect.Name
+	for i := 0; i < eds.Len(); i++ {
+		ed := eds.Get(i)
+		re, ok := ed.(interface {
+			RawValueNames() ([]protoreflect.Name, bool)
+		})
+		if !ok || ed.Parent() == nil || ed.Parent().FullName() != pkg {
+			return nil
+		}
+		names, ok := re.RawValueNames()
+		if !ok {
+			return nil
+		}
+		if rawEnumNames == nil {
+			rawEnumNames = make([][]protoreflect.Name, eds.Len())
+		}
+		rawEnumNames[i] = names
+	}
+	return rawEnumNames
+}
+
+func (r *Files) findEnumValue(p *packageDescriptor, name protoreflect.Name) protoreflect.EnumValueDescriptor {
+	if p == nil || !p.hasRawEnumVals {
+		return nil
+	}
+	if idx, ok := r.enumValues[enumValueKey{p, name}]; ok {
+		return r.enumDescs[idx].Values().ByName(name)
+	}
+	return nil
+}
+
+func (r *Files) lookup(name protoreflect.FullName) any {
+	if prev := r.descsByName[name]; prev != nil {
+		return prev
+	}
+	return r.lookupEnumValue(name)
+}
+
+func (r *Files) lookupEnumValue(name protoreflect.FullName) protoreflect.EnumValueDescriptor {
+	if len(r.enumValues) == 0 {
+		return nil
+	}
+	parent := name.Parent()
+	if parent == "" && strings.IndexByte(string(name), '.') >= 0 {
+		return nil
+	}
+	if p, ok := r.descsByName[parent].(*packageDescriptor); ok {
+		return r.findEnumValue(p, name.Name())
+	}
+	return nil
 }
 
 // MessageTypeResolver is an interface for looking up messages.

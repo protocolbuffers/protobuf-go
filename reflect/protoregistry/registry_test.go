@@ -7,13 +7,16 @@ package protoregistry_test
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/internal/filedesc"
 	pimpl "google.golang.org/protobuf/internal/impl"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
@@ -652,4 +655,142 @@ func TestTypes(t *testing.T) {
 			t.Errorf("RangeExtensionsByMessage() mismatch (-want +got):\n%v", diff)
 		}
 	})
+}
+
+type noopReg struct{ protoregistry.Files }
+
+func (noopReg) RegisterFile(protoreflect.FileDescriptor) error { return nil }
+
+type customEnumFile struct{ protoreflect.FileDescriptor }
+type customEnumList struct{ protoreflect.EnumDescriptors }
+type customEnumDesc struct{ protoreflect.EnumDescriptor }
+
+func (f customEnumFile) Enums() protoreflect.EnumDescriptors {
+	return customEnumList{f.FileDescriptor.Enums()}
+}
+func (l customEnumList) Get(i int) protoreflect.EnumDescriptor {
+	return customEnumDesc{l.EnumDescriptors.Get(i)}
+}
+
+func TestRawEnumValueRegistry(t *testing.T) {
+	mustBuildRaw := func(t *testing.T, goPkg, text string) *filedesc.File {
+		t.Helper()
+		pb := new(descriptorpb.FileDescriptorProto)
+		if err := prototext.Unmarshal([]byte(text), pb); err != nil {
+			t.Fatalf("prototext.Unmarshal: %v", err)
+		}
+		raw, err := proto.Marshal(pb)
+		if err != nil {
+			t.Fatalf("proto.Marshal: %v", err)
+		}
+		return filedesc.Builder{GoPackagePath: goPkg, RawDescriptor: raw, FileRegistry: &noopReg{}}.Build().File.(*filedesc.File)
+	}
+
+	longPkg := strings.Repeat("p", 260)
+	fPkg := mustBuildRaw(t, "example.com/pkg/a", `syntax:"proto2" name:"raw_pkg.proto" package:"rawpkg" message_type:[{name:"ExistingMsg"}]
+		enum_type:[{name:"E1" value:[{name:"VAL1" number:0},{name:"VAL2" number:1}]},{name:"E2" value:[{name:"OTHER" number:0}]}]`)
+	fRoot := mustBuildRaw(t, "example.com/root/a", `syntax:"proto2" name:"raw_root.proto" enum_type:[{name:"RootE" value:[{name:"ROOT_VAL" number:0}]}]`)
+	fSameDup := mustBuildRaw(t, "example.com/dup", `syntax:"proto2" name:"raw_samedup.proto" package:"duppkg" enum_type:[{name:"FirstE" value:[{name:"DUP_VAL" number:0}]},{name:"SecondE" value:[{name:"DUP_VAL" number:1}]}]`)
+	fSameMsg := mustBuildRaw(t, "example.com/samemsg", `syntax:"proto2" name:"same_msg.proto" package:"samepkg" message_type:[{name:"M"}] enum_type:[{name:"EM" value:[{name:"M" number:0}]}]`)
+	fEmpty := mustBuildRaw(t, "example.com/empty", `syntax:"proto2" name:"raw_empty.proto" package:"emptypkg" enum_type:[{name:"EmptyE"}]`)
+	fMsgOnly := mustBuildRaw(t, "example.com/msg", `syntax:"proto2" name:"msg_only.proto" package:"msgpkg" message_type:[{name:"OnlyMsg"}]`)
+	fLong := mustBuildRaw(t, "example.com/long", fmt.Sprintf(`syntax:"proto2" name:"long.proto" package:%q enum_type:[{name:"LE" value:[{name:"LONG_V1" number:0},{name:"LONG_V2" number:1}]}]`, longPkg))
+	fDotted := mustBuildRaw(t, "example.com/dot", `syntax:"proto2" name:"dot.proto" package:"dotpkg" enum_type:[{name:"DE" value:[{name:"a.b" number:0}]}]`)
+	fBlank := mustBuildRaw(t, "example.com/blank", `syntax:"proto2" name:"blank.proto" package:"blankpkg" enum_type:[{name:"EBlank" value:[{name:"" number:0}]}]`)
+	fCustom := customEnumFile{mustBuildRaw(t, "example.com/custom", `syntax:"proto2" name:"custom.proto" package:"rawpkg" enum_type:[{name:"CustomE" value:[{name:"CUSTOM_VAL" number:0}]}]`)}
+	fProtoDesc := mustMakeFile(`syntax:"proto2" name:"pd.proto" package:"rawpkg" enum_type:[{name:"PDE" value:[{name:"PD_VAL" number:0}]}]`)
+
+	var reg protoregistry.Files
+	for _, fd := range []protoreflect.FileDescriptor{fPkg, fRoot, fSameDup, fSameMsg, fEmpty, fMsgOnly, fLong, fDotted, fBlank, fCustom, fProtoDesc} {
+		if err := reg.RegisterFile(fd); err != nil {
+			t.Fatalf("RegisterFile(%q): %v", fd.Path(), err)
+		}
+	}
+
+	for _, miss := range []protoreflect.FullName{
+		"", "rawpkg", "rawpkg.", "rawpkg.NO_SUCH", "rawpkg.VAL1.extra",
+		"rawpkg.E1.VAL1", ".ROOT_VAL", "ROOT_VAL.extra", "NO_SUCH", "msgpkg.NO_SUCH", "nopkg.X",
+	} {
+		if d, err := reg.FindDescriptorByName(miss); d != nil || err != protoregistry.NotFound {
+			t.Errorf("FindDescriptorByName(%q) = (%v, %v), want NotFound", miss, d, err)
+		}
+	}
+	if err := reg.RegisterFile(mustBuildRaw(t, "example.com/root/dot", `syntax:"proto2" name:"root_dot.proto" message_type:[{name:".ROOT_VAL"}]`)); err != nil {
+		t.Fatalf("RegisterFile(root_dot.proto): %v", err)
+	}
+	for _, e := range []*filedesc.Enum{
+		fPkg.Enums().Get(0).(*filedesc.Enum), fPkg.Enums().Get(1).(*filedesc.Enum),
+		fRoot.Enums().Get(0).(*filedesc.Enum), fEmpty.Enums().Get(0).(*filedesc.Enum),
+	} {
+		if e.L2 != nil {
+			t.Fatalf("%v.L2 != nil after RegisterFile and misses", e.FullName())
+		}
+	}
+
+	longName := protoreflect.FullName(longPkg + ".LONG_V2")
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for _, want := range []protoreflect.FullName{"rawpkg.VAL1", "ROOT_VAL", longName, "dotpkg.a.b", "blankpkg.", "rawpkg.CUSTOM_VAL", "rawpkg.PD_VAL"} {
+				if d, err := reg.FindDescriptorByName(want); err != nil || d == nil || d.FullName() != want {
+					t.Errorf("FindDescriptorByName(%q) = (%v, %v)", want, d, err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if fPkg.Enums().Get(1).(*filedesc.Enum).L2 != nil {
+		t.Errorf("rawpkg.E2.L2 materialized by lookup of rawpkg.VAL1")
+	}
+	if d, err := reg.FindDescriptorByName("duppkg.DUP_VAL"); err != nil || d.Parent().Name() != "FirstE" {
+		t.Errorf("FindDescriptorByName(duppkg.DUP_VAL) = (%v, %v), want FirstE", d, err)
+	}
+	if d, err := reg.FindDescriptorByName("samepkg.M"); err != nil {
+		t.Errorf("FindDescriptorByName(samepkg.M) error: %v", err)
+	} else if _, ok := d.(protoreflect.MessageDescriptor); !ok {
+		t.Errorf("FindDescriptorByName(samepkg.M) = %T, want MessageDescriptor", d)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		file       protoreflect.FileDescriptor
+		wantSubs   []string
+		wantSuffix string
+	}{
+		{name: "pkg_vs_root_ev", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"e1a.proto" package:"ROOT_VAL.sub"`), wantSubs: []string{`package name conflict over ROOT_VAL`, `previously from: "example.com/root/a"`, `currently from:  "example.com/pkg/b"`}},
+		{name: "pkg_vs_ev", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"e1b.proto" package:"rawpkg.OTHER.sub"`), wantSubs: []string{`package name conflict over rawpkg.OTHER`, `previously from: "example.com/pkg/a"`}},
+		{name: "decl_vs_ev", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"e2.proto" package:"rawpkg" message_type:[{name:"OTHER"}]`), wantSubs: []string{`name conflict over rawpkg.OTHER`, `previously from: "example.com/pkg/a"`}},
+		{name: "ev_vs_decl", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"e3a.proto" package:"rawpkg" enum_type:[{name:"E3" value:[{name:"ExistingMsg" number:0}]}]`), wantSubs: []string{`name conflict over rawpkg.ExistingMsg`, `previously from: "example.com/pkg/a"`}},
+		{name: "ev_vs_pkg", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"e3b.proto" enum_type:[{name:"E3b" value:[{name:"rawpkg" number:0}]}]`), wantSubs: []string{`name conflict over rawpkg`}},
+		{name: "ev_vs_ev", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"e4a.proto" package:"rawpkg" enum_type:[{name:"E4" value:[{name:"NEVER_COMMITTED" number:0},{name:"OTHER" number:1}]}]`), wantSubs: []string{`name conflict over rawpkg.OTHER`, `previously from: "example.com/pkg/a"`, `currently from:  "example.com/pkg/b"`}},
+		{name: "custom_vs_raw", file: customEnumFile{mustMakeFile(`syntax:"proto2" name:"e4b.proto" package:"rawpkg" enum_type:[{name:"E4b" value:[{name:"OTHER" number:0}]}]`)}, wantSubs: []string{`name conflict over rawpkg.OTHER`}},
+		{name: "raw_vs_custom", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"e4c.proto" package:"rawpkg" enum_type:[{name:"E4c" value:[{name:"CUSTOM_VAL" number:0}]}]`), wantSubs: []string{`name conflict over rawpkg.CUSTOM_VAL`}},
+		{name: "raw_vs_protodesc", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"e4d.proto" package:"rawpkg" enum_type:[{name:"E4d" value:[{name:"PD_VAL" number:0}]}]`), wantSubs: []string{`name conflict over rawpkg.PD_VAL`}},
+		{name: "same_msg_conflict", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"e4e.proto" package:"samepkg" message_type:[{name:"M"}]`), wantSubs: []string{`name conflict over samepkg.M`}},
+		{name: "long_pkg_overflow", file: mustBuildRaw(t, "example.com/pkg/b", fmt.Sprintf(`syntax:"proto2" name:"long2.proto" package:%q enum_type:[{name:"LE2" value:[{name:"LONG_V3" number:0},{name:"LONG_V2" number:1}]}]`, longPkg)), wantSubs: []string{string(longName)}},
+		{name: "omitted_name", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"omit.proto" package:"rawpkg" enum_type:[{name:"EOmit" value:[{number:0}]}]`), wantSuffix: `file "omit.proto" has a name conflict over `},
+		{name: "empty_name", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"blank2.proto" package:"blankpkg" enum_type:[{name:"EBlank2" value:[{name:"" number:0}]}]`), wantSubs: []string{`name conflict over blankpkg.`}},
+		{name: "multi_conflict_order", file: mustBuildRaw(t, "example.com/pkg/b", `syntax:"proto2" name:"multi.proto" package:"rawpkg" enum_type:[{name:"E1" value:[{name:"VAL1" number:0},{name:"VAL2" number:1}]}]`), wantSubs: []string{`name conflict over rawpkg.VAL1`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := reg.RegisterFile(tc.file)
+			if err == nil {
+				t.Fatalf("RegisterFile(%s) = nil, want error", tc.name)
+			}
+			for _, sub := range tc.wantSubs {
+				if !strings.Contains(err.Error(), sub) {
+					t.Errorf("RegisterFile(%s) = %q, want %q", tc.name, err, sub)
+				}
+			}
+			if tc.wantSuffix != "" && !strings.HasSuffix(err.Error(), tc.wantSuffix) {
+				t.Errorf("RegisterFile(%s) = %q, want suffix %q", tc.name, err, tc.wantSuffix)
+			}
+		})
+	}
+	// Failed RegisterFile must not leave partial enumValues entries.
+	if d, err := reg.FindDescriptorByName("rawpkg.NEVER_COMMITTED"); d != nil || err != protoregistry.NotFound {
+		t.Errorf("FindDescriptorByName(rawpkg.NEVER_COMMITTED) = (%v, %v), want NotFound", d, err)
+	}
 }
