@@ -75,6 +75,8 @@ func (mi *MessageInfo) sizePointerSlow(p pointer, opts marshalOptions) (size int
 
 	var lazy **protolazy.XXX_lazyUnmarshalInfo
 	var presence presence
+	presenceIdx := ^uint32(0)
+	var presenceWord uint32
 	if mi.presenceOffset.IsValid() {
 		presence = p.Apply(mi.presenceOffset).PresenceInfo()
 		if mi.lazyOffset.IsValid() {
@@ -86,12 +88,13 @@ func (mi *MessageInfo) sizePointerSlow(p pointer, opts marshalOptions) (size int
 		if f.funcs.size == nil {
 			continue
 		}
-		fptr := p.Apply(f.offset)
-
 		if f.presenceIndex != noPresence {
-			if !presence.Present(f.presenceIndex) {
+			var present bool
+			present, presenceIdx, presenceWord = presence.presentInWord(f.presenceIndex, presenceIdx, presenceWord)
+			if !present {
 				continue
 			}
+			fptr := p.Apply(f.offset)
 
 			if f.isLazy && fptr.AtomicGetPointer().IsNil() {
 				if lazyFields(opts) {
@@ -105,6 +108,7 @@ func (mi *MessageInfo) sizePointerSlow(p pointer, opts marshalOptions) (size int
 			continue
 		}
 
+		fptr := p.Apply(f.offset)
 		if f.isPointer && fptr.Elem().IsNil() {
 			continue
 		}
@@ -166,6 +170,8 @@ func (mi *MessageInfo) marshalAppendPointer(b []byte, p pointer, opts marshalOpt
 
 	var lazy **protolazy.XXX_lazyUnmarshalInfo
 	var presence presence
+	presenceIdx := ^uint32(0)
+	var presenceWord uint32
 	if mi.presenceOffset.IsValid() {
 		presence = p.Apply(mi.presenceOffset).PresenceInfo()
 		if mi.lazyOffset.IsValid() {
@@ -177,12 +183,13 @@ func (mi *MessageInfo) marshalAppendPointer(b []byte, p pointer, opts marshalOpt
 		if f.funcs.marshal == nil {
 			continue
 		}
-		fptr := p.Apply(f.offset)
-
 		if f.presenceIndex != noPresence {
-			if !presence.Present(f.presenceIndex) {
+			var present bool
+			present, presenceIdx, presenceWord = presence.presentInWord(f.presenceIndex, presenceIdx, presenceWord)
+			if !present {
 				continue
 			}
+			fptr := p.Apply(f.offset)
 			if f.isLazy {
 				// Be careful, this field needs to be read atomically, like for a get
 				if f.isPointer && fptr.AtomicGetPointer().IsNil() {
@@ -209,6 +216,7 @@ func (mi *MessageInfo) marshalAppendPointer(b []byte, p pointer, opts marshalOpt
 			continue
 		}
 
+		fptr := p.Apply(f.offset)
 		if f.isPointer && fptr.Elem().IsNil() {
 			continue
 		}

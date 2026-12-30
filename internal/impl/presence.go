@@ -78,6 +78,18 @@ func (p presence) PresentInCache(num uint32, cachedElement *uint32, current *uin
 	return (*current & (1 << (num % 32))) > 0
 }
 
+// presentInWord is like Present, but reuses current (word cachedIdx of the
+// set) when num falls in it. The cache is passed by value so that loops can
+// keep it in registers.
+func (p presence) presentInWord(num, cachedIdx, current uint32) (bool, uint32, uint32) {
+	p.raceDetectHookPresent(num)
+	if idx := num / 32; idx != cachedIdx {
+		cachedIdx = idx
+		current = atomic.LoadUint32(p.toElem(num))
+	}
+	return current&(1<<(num%32)) > 0, cachedIdx, current
+}
+
 // AnyPresent checks if any field is marked as present in the bitmap.
 func (p presence) AnyPresent(size presenceSize) bool {
 	n := uintptr((size + 31) / 32)
